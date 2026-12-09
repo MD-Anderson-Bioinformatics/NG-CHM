@@ -536,7 +536,7 @@
               promise = zipCopyBin(entry);
             } else if (keyVal.indexOf("/mapConfig.json") > 0) {
               const mapName = keyVal.substring(0, keyVal.indexOf("/mapConfig.json"));
-              const map = getHeatMapByName (mapName);
+              const map = MMGR.getHeatMapByName (mapName);
               // Add the modified config data.
               promise = addTextContents(
                 entry.filename,
@@ -545,7 +545,7 @@
             } else if (keyVal.indexOf("/mapData.json") >= 0) {
               // Add the potentially modified data.
               const mapName = keyVal.substring(0, keyVal.indexOf("/mapData.json"));
-              const map = getHeatMapByName (mapName);
+              const map = MMGR.getHeatMapByName (mapName);
               promise = addTextContents(
                 entry.filename,
                 JSON.stringify(map.mapData),
