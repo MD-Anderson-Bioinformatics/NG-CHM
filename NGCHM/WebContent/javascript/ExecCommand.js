@@ -124,14 +124,14 @@
     return { output, showResult, parseOnly };
   }
 
-  // Documented options take one value. Skip those values even when they look
+  // Options with a metavar take one value. Skip it even when it looks
   // like help flags or the end-of-options marker.
   function requestsRouteHelp(tokens, route, firstArgument, grouped) {
     const args = route?.contract?.arguments ?? [];
     for (let i = firstArgument; i < tokens.length; i++) {
       const token = tokens[i];
       if (token === "--") return false;
-      if (args.some(arg => arg.option === token)) {
+      if (args.some(arg => arg.option === token && arg.metavar)) {
         i++;
       } else if (token === "--help" && (i === tokens.length - 1 || (grouped && i === firstArgument))) {
         return true;
@@ -576,7 +576,7 @@
           const options = (contract.arguments ?? []).filter(arg => arg.option);
           if (options.length) {
             output.write("Options:");
-            for (const arg of options) output.write(`${arg.option} ${arg.metavar}: ${arg.description}`);
+            for (const arg of options) output.write(`${argumentSyntax(arg)}: ${arg.description}`);
           }
           for (const arg of (contract.arguments ?? []).filter(arg => !arg.option)) {
             output.write(`${arg.metavar}: ${arg.description}`);
@@ -593,9 +593,13 @@
 
   function routeUsage(command, route) {
     const args = (route.contract?.arguments ?? []).map(arg => {
-      const syntax = arg.option ? `${arg.option} ${arg.metavar}` : arg.metavar;
+      const syntax = argumentSyntax(arg);
       return arg.required ? syntax : `[${syntax}]`;
     });
     return [command, route.subCommand, ...args].filter(Boolean).join(" ");
+  }
+
+  function argumentSyntax(arg) {
+    return [arg.option, arg.metavar, arg.variadic ? "..." : null].filter(Boolean).join(" ");
   }
 })();

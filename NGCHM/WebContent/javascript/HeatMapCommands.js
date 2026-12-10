@@ -136,43 +136,59 @@
     description: "Use row or column; unambiguous prefixes are accepted.",
   };
 
-  // Shared by migrated routes that target a map. Legacy helpers above remain
-  // available to search and covar until those commands are migrated.
+  // Shared by migrated routes that target a map. The legacy helpers above
+  // remain available for covar until it is migrated.
   EXEC.registerMapRoute = function registerMapRoute(command, {
-    subCommand, axis = false, execute, ...metadata
+    subCommand, axis = false, parameters = [], normalize = args => args,
+    errors = [], preconditions = [], execute, ...metadata
   }) {
+    const specs = [mapArgument, ...(axis ? [axisArgument] : []), ...parameters];
+    const options = new Map(specs.filter(arg => arg.option).map(arg => [arg.option, arg]));
+    const positionals = specs.filter(arg => !arg.option);
+    const names = new Set(specs.map(arg => arg.name));
     EXEC.registerRoute(command, {
       acceptLegacyTokens: true,
       metadata: {
         ...metadata,
-        arguments: axis ? [mapArgument, axisArgument] : [mapArgument],
-        preconditions: ["A current heatmap exists, or the named heatmap is loaded."],
-        errors: ["INVALID_ARGUMENTS", "NO_MAPS", "MAP_NOT_FOUND"],
+        arguments: specs,
+        preconditions: ["A current heatmap exists, or the named heatmap is loaded.", ...preconditions],
+        errors: ["INVALID_ARGUMENTS", "NO_MAPS", "MAP_NOT_FOUND", ...errors],
       },
       parse(tokens) {
         const args = {};
-        if (tokens[0] === mapArgument.option) {
-          tokens.shift();
-          if (!tokens.length) invalid(`${mapArgument.option} requires a name.`);
-          args.mapName = tokens.shift();
+        while (tokens[0]?.startsWith("--")) {
+          const flag = tokens.shift();
+          if (flag === "--") break;
+          const spec = options.get(flag);
+          if (!spec) invalid(`Unexpected option ${flag}.`);
+          if (Object.hasOwn(args, spec.name)) invalid(`Duplicate option ${flag}.`);
+          if (spec.metavar && !tokens.length) invalid(`${flag} requires ${spec.metavar}.`);
+          args[spec.name] = spec.metavar ? tokens.shift() : true;
         }
-        if (tokens[0] === "--") tokens.shift();
-        if (axis && tokens.length) args.axis = tokens.shift();
+        for (const spec of positionals) {
+          if (!tokens.length) break;
+          args[spec.name] = spec.variadic ? tokens.splice(0) : tokens.shift();
+        }
         if (tokens.length) invalid("Unexpected command arguments.");
         return args;
       },
       middleware: [args => {
-        if (Object.keys(args).some(key => key !== "mapName" && !(axis && key === "axis"))) {
-          invalid("Unexpected command arguments.");
+        if (Object.keys(args).some(key => !names.has(key))) invalid("Unexpected command arguments.");
+        for (const { name, required, schema } of specs) {
+          if (!Object.hasOwn(args, name)) {
+            if (required) invalid(`Missing ${name}.`);
+            continue;
+          }
+          if (schema.type === "string") {
+            if (typeof args[name] !== "string" || args[name].length < (schema.minLength ?? 0)) {
+              invalid(`Invalid ${name}: expected a ${schema.minLength ? "non-empty " : ""}string.`);
+            }
+            if (schema.enum) args[name] = EXEC.mustMatch(args[name], schema.enum);
+          } else if (schema.type === "boolean" && typeof args[name] !== "boolean") {
+            invalid(`Invalid ${name}: expected a boolean.`);
+          }
         }
-        if (Object.hasOwn(args, "mapName") && (typeof args.mapName !== "string" || !args.mapName.length)) {
-          invalid("Expected a non-empty heatmap name.");
-        }
-        if (axis) {
-          if (typeof args.axis !== "string") invalid("Expected an axis: row or column.");
-          args.axis = EXEC.mustMatch(args.axis, axisArgument.schema.enum);
-        }
-        return args;
+        return normalize(args);
       }],
       execute(args, output) {
         return execute(resolveMap(args.mapName), args, output);

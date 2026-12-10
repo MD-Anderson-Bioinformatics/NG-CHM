@@ -13,6 +13,8 @@ const commandScripts = new Set([
   'PluginInstanceManager.js',
   'Linkout.js',
   'CommandMode.js',
+  'HeatMapRep.js',
+  'SearchState.js',
   'UI-Manager.js',
   'HeatMapCommands.js',
   'CovariateCommands.js',
@@ -100,9 +102,10 @@ export function loadCommands(globals = {}) {
       getSortedLayers: () => layers,
       getNumRows: () => rowLabels.length,
       getNumColumns: () => columnLabels.length,
+      getNumAxisElements: axis => axis.toLowerCase() === 'row' ? rowLabels.length : columnLabels.length,
       getAxisLabels: (axis) => ({
-        labels: { row: rowLabels, column: columnLabels }[axis],
-        labelTypes: { row: [{ type: 'gene' }, { type: 'identifier' }], column: [{ type: 'sample' }] }[axis],
+        labels: { row: rowLabels, column: columnLabels }[axis.toLowerCase()],
+        labelTypes: { row: [{ type: 'gene' }, { type: 'identifier' }], column: [{ type: 'sample' }] }[axis.toLowerCase()],
       }),
     };
   }

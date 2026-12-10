@@ -77,3 +77,25 @@ array (empty before any map loads); `redraw` has no return value (`result: null`
 in its descriptor, `undefined` at execution). The Stage 3 `arguments.tokens`
 form is still accepted by these commands, but its normalized output uses
 named arguments. The full `*metadata` catalog is not published at this stage.
+
+## Stage 5: Search routes
+
+`search-routes.test.mjs` tests search dispatch and reads back selections using
+the real `SearchState` module. The viewer smoke test exercises the actual
+search UI and matching routines. Both `--row` and `--column` can be supplied:
+that, like supplying neither, searches both axes. Searching one axis leaves
+the other axis's selection alone. Structured callers use the boolean
+`rowAxis`, `columnAxis`, and `regex` arguments.
+
+```js
+NgChm.EXEC.execCommand({ command: 'search', arguments: { subCommand: 'select', axis: 'r', indices: ['0', 2] } });
+NgChm.EXEC.execCommand('search get-selected row');
+```
+
+Selection indices are zero-based at the command boundary. `parseOnly`
+normalizes decimal strings to integers without looking up a map; execution
+checks every index against the axis length before replacing the selection.
+`search get-selected` returns the indices; the other search routes have no
+return value. `--map` is still accepted but does not make selections per-map.
+Covariate search still accepts one term and requires a unique covariate name;
+its legacy axis flags do not disambiguate duplicates.
