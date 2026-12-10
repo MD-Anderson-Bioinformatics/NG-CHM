@@ -42,7 +42,7 @@ changes viewer state or produces a result. Route callbacks must be synchronous.
 
 ```js
 // Unmigrated commands use this temporary bridge, not a named-argument schema.
-NgChm.EXEC.execCommand({ command: 'preset', arguments: { tokens: ['get-missing', 'continuous', 'Blue Red'] } });
+NgChm.EXEC.execCommand({ command: 'covar', arguments: { tokens: ['get-list', 'row'] } });
 ```
 
 The envelope has `status` (`success`, `parsed`, or `error`), normalized
@@ -99,3 +99,21 @@ checks every index against the axis length before replacing the selection.
 return value. `--map` is still accepted but does not make selections per-map.
 Covariate search still accepts one term and requires a unique covariate name;
 its legacy axis flags do not disambiguate duplicates.
+
+## Stage 6: Preset routes
+
+`preset-routes.test.mjs` checks all seven `preset` routes. Mutations change
+in-memory presets whether or not the caller supplies an output sink. They
+still print confirmations when output is enabled. `list` and `show` print
+summaries; `get-colors` and `get-missing` return data (the colors are a copy).
+A missing name is reported as `UNKNOWN_PRESET`; getters also keep their
+legacy raw `null` return in that case. Dry runs validate the request without
+looking up or modifying a preset. `remove` retains the separately tracked
+legacy behavior that can remove following presets of the same datatype.
+
+```js
+NgChm.EXEC.execCommand({ command: 'preset', arguments: {
+  subCommand: 'set-colors', datatype: 'continuous', name: 'My palette', colors: ['#443388', '#ffc600'],
+} });
+NgChm.EXEC.execCommand('preset get-colors continuous "My palette"');
+```

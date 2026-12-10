@@ -101,7 +101,7 @@ test('registration rejects async handlers and duplicate or conflicting names', (
   assert.throws(() => EXEC.registerRoute('async', { async execute() {} }), /synchronous/);
   assert.throws(() => EXEC.registerRoute('counter', standalone, 'add'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('counter', standalone), /conflicting/);
-  assert.throws(() => EXEC.registerRoute('preset', standalone, 'extra'), /conflicting/);
+  assert.throws(() => EXEC.registerRoute('covar', standalone, 'extra'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('heatmap', standalone, 'show'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('heatmap', { ...standalone, metadata: { aliases: ['info'] } }, 'extra'), /conflicting/);
   assert.equal(EXEC.execCommand('heatmap extra').error.code, 'UNKNOWN_SUBCOMMAND');
@@ -150,26 +150,27 @@ test('a returned promise is rejected without advertising a pending result', () =
 });
 
 test('legacy commands share the envelope and preserve raw results without an output sink', () => {
-  const { NgChm: { EXEC }, messages } = loadCommands();
-  const command = { command: 'preset', arguments: { tokens: ['get-missing', 'continuous', 'Blue Red'] } };
-  for (const input of ['preset get-missing continuous "Blue Red"', ['preset', ...command.arguments.tokens], command]) {
+  const { NgChm: { EXEC, MMGR }, messages } = loadCommands();
+  MMGR.getHeatMap().getAxisCovariateOrder = () => ['Example covariate'];
+  const command = { command: 'covar', arguments: { tokens: ['get-list', '--map', 'Current Map', 'row'] } };
+  for (const input of ['covar get-list --map "Current Map" row', ['covar', ...command.arguments.tokens], command]) {
     const response = EXEC.execCommand(input);
     assert.equal(response.status, 'success');
     assert.deepEqual(plain(response.input.inputJSON), command);
-    assert.equal(response.result, '#000000');
+    assert.deepEqual(plain(response.result), ['Example covariate']);
   }
-  const missing = EXEC.execCommand('preset get-missing continuous "Not a preset"');
+  const missing = EXEC.execCommand('covar get-list --map "Not a map" row');
   assert.equal(missing.status, 'error');
-  assert.equal(missing.error.message, 'Continuous preset Not a preset does not exist.');
-  assert.equal(missing.result, null);
-  assert.equal(EXEC.execCommand('preset wrong').error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'preset', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'preset', arguments: { tokens: ['get-missing', 1] } }).error.code, 'INVALID_ARGUMENTS');
-  assert.equal(EXEC.execCommand('preset get-missing continuous "Blue Red" extra').error.code, 'INVALID_ARGUMENTS');
+  assert.match(missing.error.message, /did not find a heatmap called Not a map/);
+  assert.equal(missing.result, undefined);
+  assert.equal(EXEC.execCommand('covar wrong').error.code, 'UNKNOWN_SUBCOMMAND');
+  assert.equal(EXEC.execCommand({ command: 'covar', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
+  assert.equal(EXEC.execCommand({ command: 'covar', arguments: { tokens: ['get-list', 1] } }).error.code, 'INVALID_ARGUMENTS');
+  assert.equal(EXEC.execCommand('covar get-list both').error.code, 'INVALID_ARGUMENTS');
   assert.deepEqual(messages, { logs: [], errors: [] });
 });
 
-test('parseOnly does not add a preset through the legacy bridge', () => {
+test('parseOnly does not add a preset through the legacy token input form', () => {
   const { NgChm: { EXEC }, linkouts, messages } = loadCommands();
   const mutation = ['preset', 'set-colors', 'continuous', 'Parse-only fixture', '#000000', '#ffffff'];
   assert.equal(EXEC.execCommand(mutation, { parseOnly: true, output: NgChmOutput() }).status, 'parsed');

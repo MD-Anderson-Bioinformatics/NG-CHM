@@ -73,6 +73,7 @@ export function loadCommands(globals = {}) {
   }
   const context = createContext({
     Element,
+    HTMLElement: Element,
     document: {
       body: new Element(),
       createElement: () => new Element(),
