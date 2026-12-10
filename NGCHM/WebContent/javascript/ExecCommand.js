@@ -18,12 +18,21 @@
 
   // New-style routes separate input-only middleware from execution. Keep both
   // kinds of command in the same registry so help can see both during migration.
-  EXEC.registerRoute = function registerRoute(command, { parse = noArguments, middleware = [], execute, help }, subCommand = "") {
+  EXEC.registerRoute = function registerRoute(command, {
+    parse = noArguments, middleware = [], execute, help, metadata, acceptLegacyTokens = false,
+  }, subCommand = "") {
     if (!isSelector(command) || (subCommand !== "" && !isSelector(subCommand))) {
       throw new TypeError("A route needs a non-empty command name and valid subcommand selector.");
     }
+    const contract = metadata === undefined ? undefined : structuredClone(metadata);
+    const aliases = contract?.aliases ?? [];
+    if (!Array.isArray(aliases) || aliases.some(alias => !subCommand || !isSelector(alias)) ||
+        new Set([subCommand, ...aliases]).size !== aliases.length + 1) {
+      throw new TypeError("Invalid route aliases.");
+    }
     const registered = UTIL.getCommand(command);
-    if (registered && (!registered.routes || registered.routes.has("") || !subCommand || registered.routes.has(subCommand))) {
+    if (registered && (!registered.routes || registered.routes.has("") || !subCommand ||
+        [subCommand, ...aliases].some(name => registered.routes.has(name)))) {
       throw new Error(`Duplicate or conflicting command route: ${command} ${subCommand}`.trim());
     }
     const validators = [...middleware];
@@ -31,8 +40,24 @@
       throw new TypeError("Route parsing, middleware, execution and help must be synchronous functions.");
     }
     const entry = registered || { routes: new Map() };
-    entry.routes.set(subCommand, { parse, middleware: validators, execute, help });
+    const route = { subCommand, parse, middleware: validators, execute, help, contract };
+    for (const name of [subCommand, ...aliases]) entry.routes.set(name, route);
+    if (acceptLegacyTokens) entry.acceptLegacyTokens = true;
     if (!registered) UTIL.cmdRegistry.set(command, entry);
+  };
+
+  // Discovery for migrated routes only; do not publish a partial global catalog.
+  EXEC.getRouteMetadata = function getRouteMetadata(command) {
+    const routes = UTIL.getCommand(command)?.routes;
+    if (!routes) return undefined;
+    const standalone = routes.get("");
+    if (standalone) return standalone.contract && { command, ...structuredClone(standalone.contract) };
+    const subCommands = Array.from(routes, ([name, route]) =>
+      name === route.subCommand && route.contract
+        ? { subCommand: name, ...structuredClone(route.contract) }
+        : null,
+    ).filter(Boolean);
+    return subCommands.length ? { command, subCommands } : undefined;
   };
 
   // Synchronous engine. The envelope is separate from the legacy raw result.
@@ -46,11 +71,17 @@
       let { command, tokens, arguments: inputArgs } = normalizeInput(input);
       let entry = UTIL.getCommand(command);
       if (!entry) throw new CommandError("UNKNOWN_COMMAND", `Unknown command: ${command}`);
-      if (entry.routes && tokens?.at(-1) === "--help" && !tokens.includes("--")) {
-        const subCommand = !entry.routes.has("") && tokens.length > 1 ? tokens[0] : null;
-        tokens = subCommand ? [command, subCommand] : [command];
-        command = "help";
-        entry = UTIL.getCommand(command);
+      if (entry.acceptLegacyTokens && !tokens && Object.hasOwn(inputArgs, "tokens")) {
+        tokens = readLegacyTokens(inputArgs);
+      }
+      if (entry.routes && tokens) {
+        const grouped = !entry.routes.has("");
+        const subCommand = grouped && tokens[0] !== "--help" ? tokens[0] : "";
+        if (requestsRouteHelp(tokens, entry.routes.get(subCommand), subCommand ? 1 : 0, grouped)) {
+          tokens = subCommand ? [command, subCommand] : [command];
+          command = "help";
+          entry = UTIL.getCommand(command);
+        }
       }
       if (entry.routes) {
         const { route, subCommand, args } = prepareRoute(entry.routes, command, tokens, inputArgs);
@@ -93,6 +124,22 @@
     return { output, showResult, parseOnly };
   }
 
+  // Documented options take one value. Skip those values even when they look
+  // like help flags or the end-of-options marker.
+  function requestsRouteHelp(tokens, route, firstArgument, grouped) {
+    const args = route?.contract?.arguments ?? [];
+    for (let i = firstArgument; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token === "--") return false;
+      if (args.some(arg => arg.option === token)) {
+        i++;
+      } else if (token === "--help" && (i === tokens.length - 1 || (grouped && i === firstArgument))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function prepareRoute(routes, command, tokens, inputArgs) {
     const grouped = !routes.has("");
     const subCommand = grouped ? (tokens ? tokens.shift() : inputArgs.subCommand) : "";
@@ -105,7 +152,7 @@
     if (!tokens && grouped) delete args.subCommand;
     if (route.parse === noArguments && route.middleware.length === 0) noArguments(Object.keys(args));
     for (const validate of route.middleware) args = requireArguments(callSynchronous(validate, args));
-    return { route, subCommand, args };
+    return { route, subCommand: route.subCommand, args };
   }
 
   // Temporary bridge: unmigrated commands use their existing positional syntax,
@@ -502,24 +549,39 @@
     if (entry.routes && subCommand && !route) {
       throw new CommandError("UNKNOWN_SUBCOMMAND", `${name}: unknown subcommand.`);
     }
-    return { command, entry, name, route };
+    return { command, entry, route };
   }
 
   function helpCommand(req, res, next) {
     const output = res.output;
     const target = resolveHelpTarget(req.args);
     if (target) {
-      const { command, entry, name, route } = target;
+      const { command, entry, route } = target;
       req.command = command;
       if (!entry.routes) {
         next(entry.help);
       } else if (!route) {
         output.write("Usage:");
-        for (const subCommand of entry.routes.keys()) output.write(`${command} ${subCommand}`);
+        for (const [subCommand, registered] of entry.routes) {
+          if (subCommand === registered.subCommand) output.write(routeUsage(command, registered));
+        }
       } else if (route.help) {
         callSynchronous(route.help, output);
       } else {
-        output.write(`Usage: ${name}`);
+        output.write(`Usage: ${routeUsage(command, route)}`);
+        const contract = route.contract;
+        if (contract) {
+          output.write(contract.description);
+          if (contract.aliases?.length) output.write(`Aliases: ${contract.aliases.join(", ")}`);
+          const options = (contract.arguments ?? []).filter(arg => arg.option);
+          if (options.length) {
+            output.write("Options:");
+            for (const arg of options) output.write(`${arg.option} ${arg.metavar}: ${arg.description}`);
+          }
+          for (const arg of (contract.arguments ?? []).filter(arg => !arg.option)) {
+            output.write(`${arg.metavar}: ${arg.description}`);
+          }
+        }
       }
       return;
     }
@@ -527,5 +589,13 @@
     output.write(`Append the --help flag to a command for help specific to that command.`);
     output.write();
     next(UTIL.writeKnownCommands);
+  }
+
+  function routeUsage(command, route) {
+    const args = (route.contract?.arguments ?? []).map(arg => {
+      const syntax = arg.option ? `${arg.option} ${arg.metavar}` : arg.metavar;
+      return arg.required ? syntax : `[${syntax}]`;
+    });
+    return [command, route.subCommand, ...args].filter(Boolean).join(" ");
   }
 })();

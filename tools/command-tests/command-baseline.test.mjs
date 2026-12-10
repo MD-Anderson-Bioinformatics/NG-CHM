@@ -41,11 +41,10 @@ test('linkouts.execCommand can print the result without changing its return valu
 test('linkouts.execCommand returns undefined for an output-only command', () => {
   const { linkouts, messages } = loadCommands();
 
-  assert.equal(linkouts.execCommand(['heatmap', 'list']), undefined);
+  assert.equal(linkouts.execCommand(['help']), undefined);
   const lines = messages.logs.map((line) => line.trim());
-  assertIncludesLine(lines, 'Heatmaps:');
-  assertIncludesLine(lines, '(*) Current Map');
-  assertIncludesLine(lines, 'Second Map');
+  assertIncludesLine(lines, 'Available commands:');
+  assertIncludesLine(lines, 'heatmap');
   assert.deepEqual(messages.errors, []);
 });
 
@@ -104,7 +103,7 @@ test('the command dialog shows subcommands for help heatmap', () => {
 
   assert.deepEqual(errors, []);
   assertIncludesLine(lines, 'Usage:');
-  assertIncludesLine(lines, 'heatmap show [--map name]');
+  assertIncludesLine(lines, 'heatmap info [--map name]');
   assertIncludesLine(lines, 'heatmap get-labels [--map name] axis');
 });
 

@@ -101,7 +101,10 @@ test('registration rejects async handlers and duplicate or conflicting names', (
   assert.throws(() => EXEC.registerRoute('async', { async execute() {} }), /synchronous/);
   assert.throws(() => EXEC.registerRoute('counter', standalone, 'add'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('counter', standalone), /conflicting/);
-  assert.throws(() => EXEC.registerRoute('heatmap', standalone, 'extra'), /conflicting/);
+  assert.throws(() => EXEC.registerRoute('preset', standalone, 'extra'), /conflicting/);
+  assert.throws(() => EXEC.registerRoute('heatmap', standalone, 'show'), /conflicting/);
+  assert.throws(() => EXEC.registerRoute('heatmap', { ...standalone, metadata: { aliases: ['info'] } }, 'extra'), /conflicting/);
+  assert.equal(EXEC.execCommand('heatmap extra').error.code, 'UNKNOWN_SUBCOMMAND');
   EXEC.registerRoute('counter', { ...standalone, execute: () => 2 }, 'size');
   assert.equal(EXEC.execCommand('counter size').result, 2);
 });
@@ -148,21 +151,20 @@ test('a returned promise is rejected without advertising a pending result', () =
 
 test('legacy commands share the envelope and preserve raw results without an output sink', () => {
   const { NgChm: { EXEC }, messages } = loadCommands();
-  const command = { command: 'heatmap', arguments: { tokens: ['get-labels', '--map', 'Second Map', 'column'] } };
-  for (const input of ['heatmap get-labels --map "Second Map" column', ['heatmap', ...command.arguments.tokens], command]) {
+  const command = { command: 'preset', arguments: { tokens: ['get-missing', 'continuous', 'Blue Red'] } };
+  for (const input of ['preset get-missing continuous "Blue Red"', ['preset', ...command.arguments.tokens], command]) {
     const response = EXEC.execCommand(input);
     assert.equal(response.status, 'success');
     assert.deepEqual(plain(response.input.inputJSON), command);
-    assert.deepEqual(plain(response.result), ['sample B', 'sample C']);
+    assert.equal(response.result, '#000000');
   }
-  assert.equal(EXEC.execCommand('heatmap list').status, 'success');
   const missing = EXEC.execCommand('preset get-missing continuous "Not a preset"');
   assert.equal(missing.status, 'error');
   assert.equal(missing.error.message, 'Continuous preset Not a preset does not exist.');
   assert.equal(missing.result, null);
-  assert.equal(EXEC.execCommand('heatmap wrong').error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'heatmap', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'heatmap', arguments: { tokens: ['list', 1] } }).error.code, 'INVALID_ARGUMENTS');
+  assert.equal(EXEC.execCommand('preset wrong').error.code, 'UNKNOWN_SUBCOMMAND');
+  assert.equal(EXEC.execCommand({ command: 'preset', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
+  assert.equal(EXEC.execCommand({ command: 'preset', arguments: { tokens: ['get-missing', 1] } }).error.code, 'INVALID_ARGUMENTS');
   assert.equal(EXEC.execCommand('preset get-missing continuous "Blue Red" extra').error.code, 'INVALID_ARGUMENTS');
   assert.deepEqual(messages, { logs: [], errors: [] });
 });

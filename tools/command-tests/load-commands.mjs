@@ -13,6 +13,7 @@ const commandScripts = new Set([
   'PluginInstanceManager.js',
   'Linkout.js',
   'CommandMode.js',
+  'UI-Manager.js',
   'HeatMapCommands.js',
   'CovariateCommands.js',
   'SearchCommands.js',
@@ -62,7 +63,12 @@ export function loadCommands(globals = {}) {
     }
   }
 
-  elements.set('srchCovSelectBox', new Element());
+  for (const id of [
+    'srchCovSelectBox', 'introButton', 'barMenu_btn', 'mapLinks_btn', 'allLinks_btn',
+    'linkBoxFootCloseButton', 'aboutButton', 'menuSave', 'menuFileOpen', 'colorMenu_btn', 'menuGear', 'mapName',
+  ]) {
+    elements.set(id, new Element());
+  }
   const context = createContext({
     Element,
     document: {
@@ -85,9 +91,19 @@ export function loadCommands(globals = {}) {
   context.window = context;
 
   function fixtureMap(name, rowLabels, columnLabels) {
+    const layers = [
+      ['dl1', { name: 'Raw values', color_map: { type: 'linear', colors: ['#000000'], thresholds: [0], missing: '#eeeeee' } }],
+      ['dl2', { name: 'Centered values', grid_show: 'Y' }],
+    ];
     return {
-      getMapInformation: () => ({ name }),
-      getAxisLabels: (axis) => ({ labels: { row: rowLabels, column: columnLabels }[axis] }),
+      getMapInformation: () => ({ name, description: `Description of ${name}` }),
+      getSortedLayers: () => layers,
+      getNumRows: () => rowLabels.length,
+      getNumColumns: () => columnLabels.length,
+      getAxisLabels: (axis) => ({
+        labels: { row: rowLabels, column: columnLabels }[axis],
+        labelTypes: { row: [{ type: 'gene' }, { type: 'identifier' }], column: [{ type: 'sample' }] }[axis],
+      }),
     };
   }
   const current = fixtureMap('Current Map', ['gene A'], ['sample A']);
@@ -98,6 +114,7 @@ export function loadCommands(globals = {}) {
       // Replace viewer services outside the command layer: dialogs, panes,
       // plugin startup, and the live map store.
       context.NgChm.createNS('NgChm.CUST', { waitForPlugins() {} });
+      context.NgChm.createNS('NgChm.FLICK', { setFlickHandler() {} });
       const body = new Element();
       context.NgChm.createNS('NgChm.UHM', {
         newMessageBox: () => ({ querySelector: () => body }),
@@ -109,6 +126,9 @@ export function loadCommands(globals = {}) {
       context.NgChm.createNS('NgChm.MMGR', {
         getHeatMap: () => current,
         getAllHeatMaps: () => [current, other],
+        getHeatMapByName(name) {
+          return this.getAllHeatMaps().find(map => map.getMapInformation().name === name);
+        },
       });
     }
   }

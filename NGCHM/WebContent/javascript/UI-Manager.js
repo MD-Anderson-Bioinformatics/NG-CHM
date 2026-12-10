@@ -2207,45 +2207,17 @@
     }
   }
 
-  // Define a simple "redraw" command.
-  {
-    UTIL.registerCommand ("redraw", redrawFn, redrawHelpFn);
-
-    function redrawFn(req, res, next) {
-      // Redraw the heat map.
-      next([
-        EXEC.genGetOptions (EXEC.mapOptions),
-        EXEC.getHeatMap,
-      ]);
-      if (req.args.length > 0) {
-        if (req.args[0] != "--help") {
-          if (req.args[0].substring(0,2) == "--") {
-            res.output.error (`redraw: unexpected option: ${req.args[0]}`);
-          } else {
-            res.output.error (`redraw: unexpected subcommand/parameter: ${req.args[0]}`);
-          }
-        }
-        return next (redrawHelpFn);
-      }
-      req.heatMap.initAxisLabels();
+  EXEC.registerMapRoute("redraw", {
+    description: "Reinitialize the specified heatmap's axis labels and redraw the viewer.",
+    result: null, // No return value.
+    sideEffects: { readOnly: false, changesViewerState: true, emitsEvents: [] },
+    execute(heatMap) {
+      heatMap.initAxisLabels();
       SUM.redrawSummaryPanel();
       DMM.resizeDetailMapCanvases();
       DET.updateSelections(false); // Do not skip resize: covariate bar changes may require resize
-    }
-
-    function redrawHelpFn (req, res, next) {
-      const output = res.output;
-      output.write("");
-      output.write("Usage:");
-      output.indent();
-      output.write("");
-      output.write(`redraw [--map name]`);
-      output.write("");
-      output.unindent();
-      output.write(`Redraw the user interface.`);
-      next(EXEC.helpMapOptions);
-    }
-  };
+    },
+  });
 
   /*********************************************************************************************/
 

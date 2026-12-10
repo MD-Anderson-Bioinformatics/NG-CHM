@@ -7,8 +7,9 @@ heatmap download is needed.
 node --test tools/command-tests/*.test.mjs
 ```
 
-`command-baseline.test.mjs` records behavior at `2ddb9a86678a7126f3e679c184557d7bd080e5ab`,
-the parent of the command-reorganization WIP. It runs the checkout's viewer
+`command-baseline.test.mjs` started by recording behavior at
+`2ddb9a86678a7126f3e679c184557d7bd080e5ab`, the parent of the
+command-reorganization WIP. It runs the checkout's viewer
 command modules, including the lexer, dialog, and linkout adapter, in a fresh
 Node VM for each case. The DOM, viewer services, and two heatmaps are fixtures.
 This is a command-layer test, not a browser, rendering, build, or archive test.
@@ -41,7 +42,7 @@ changes viewer state or produces a result. Route callbacks must be synchronous.
 
 ```js
 // Unmigrated commands use this temporary bridge, not a named-argument schema.
-NgChm.EXEC.execCommand({ command: 'heatmap', arguments: { tokens: ['get-labels', 'row'] } });
+NgChm.EXEC.execCommand({ command: 'preset', arguments: { tokens: ['get-missing', 'continuous', 'Blue Red'] } });
 ```
 
 The envelope has `status` (`success`, `parsed`, or `error`), normalized
@@ -54,3 +55,25 @@ no output. For an unmigrated command it checks input shape and the registered
 subcommand, but does not run command-specific legacy middleware. Named input
 validation for those commands moves over with each family. There is no pending
 status, asynchronous callback, or completion protocol in this stage.
+
+## Stage 4: Heatmap and redraw routes
+
+`map-routes.test.mjs` covers the `heatmap` and `redraw` routes. Commands that
+target a map use the current map unless `--map name` (text/token input) or
+`arguments.mapName` (structured input) selects another. Missing maps produce
+`NO_MAPS` or `MAP_NOT_FOUND` during execution, not during `parseOnly` or help.
+
+```js
+const { EXEC } = NgChm;
+EXEC.execCommand({ command: 'heatmap', arguments: { subCommand: 'get-labels', axis: 'row' } });
+EXEC.execCommand({ command: 'redraw', arguments: { mapName: 'Second Map' } }, { parseOnly: true });
+EXEC.getRouteMetadata('heatmap');
+```
+
+Help and metadata use the same registered descriptors. `heatmap show` remains
+an alias for `heatmap info`; both produce the same normalized request and
+detailed result. `heatmap list` still prints its summary and now returns an
+array (empty before any map loads); `redraw` has no return value (`result: null`
+in its descriptor, `undefined` at execution). The Stage 3 `arguments.tokens`
+form is still accepted by these commands, but its normalized output uses
+named arguments. The full `*metadata` catalog is not published at this stage.
