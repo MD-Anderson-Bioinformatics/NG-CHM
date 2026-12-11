@@ -90,9 +90,13 @@
   const readOnly = { readOnly: true, changesViewerState: false, emitsEvents: [] };
   EXEC.registerRoute("heatmap", {
     acceptLegacyTokens: true,
+    groupDescription: "Discover loaded heatmaps and inspect their contents.",
     metadata: {
       description: "List loaded heatmaps and mark the current heatmap.",
       arguments: [],
+      errors: ["INVALID_ARGUMENTS"],
+      preconditions: [],
+      examples: [{ text: "heatmap list" }],
       result: {
         type: "array",
         items: {
@@ -126,7 +130,7 @@
     metavar: "name",
     required: false,
     schema: { type: "string", minLength: 1 },
-    description: "Use the named heatmap (default: the current heatmap).",
+    description: "Resolve the named heatmap instead of the current heatmap.",
   };
   const axisArgument = {
     name: "axis",
@@ -139,7 +143,7 @@
   // Shared by registered routes that target a map. Keep the earlier helpers
   // available to legacy callers during the command migration.
   EXEC.registerMapRoute = function registerMapRoute(command, {
-    subCommand, axis = false, parameters = [], normalize = args => args,
+    subCommand, groupDescription, axis = false, parameters = [], normalize = args => args,
     errors = [], preconditions = [], execute, ...metadata
   }) {
     const specs = [mapArgument, ...(axis ? [axisArgument] : []), ...parameters];
@@ -148,9 +152,10 @@
     const names = new Set(specs.map(arg => arg.name));
     EXEC.registerRoute(command, {
       acceptLegacyTokens: true,
+      groupDescription,
       metadata: {
         ...metadata,
-        arguments: specs,
+        arguments: specs.map(EXEC.withPrefixEnum),
         preconditions: ["A current heatmap exists, or the named heatmap is loaded.", ...preconditions],
         errors: ["INVALID_ARGUMENTS", "NO_MAPS", "MAP_NOT_FOUND", ...errors],
       },
@@ -269,6 +274,11 @@
     subCommand: "info",
     aliases: ["show"],
     description: "Get a detailed summary of a heatmap.",
+    examples: [{
+      text: "heatmap info --map Sheet1",
+      arguments: { mapName: "Sheet1" },
+      precondition: "A heatmap named Sheet1 is loaded.",
+    }],
     result: {
       type: "object",
       required: Object.keys(infoProperties),
@@ -322,6 +332,7 @@
     subCommand: "get-labels",
     axis: true,
     description: "Get the labels on an axis of a heatmap.",
+    examples: [{ text: "heatmap get-labels row", arguments: { axis: "row" } }],
     result: strings,
     sideEffects: readOnly,
     execute: (map, { axis }) => map.getAxisLabels(axis).labels.slice(),

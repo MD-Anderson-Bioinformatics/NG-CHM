@@ -29,11 +29,16 @@
     description: "A six-digit hex color (for example #ff0000).",
   };
   const changePoint = { name: "changePt", metavar: "break/category", required: true, schema: scalar, description: "A finite continuous breakpoint or a non-empty discrete category." };
+  const namedCovariate = ["The named covariate exists on the specified axis."];
+  const validPalette = [...namedCovariate, "The covariate has a valid discrete or continuous color map."];
   const axisLookups = ["UNKNOWN_COVARIATE", "AMBIGUOUS_COVARIATE"];
   const breakErrors = ["UNKNOWN_COVARIATE", "BAD_COLOR_MAP", "INDEX_OUT_OF_RANGE", "BAD_BREAK", "DUPLICATE_BREAK"];
 
   function covarRoute(subCommand, { sideEffects = readOnly, result = null, ...route }) {
-    EXEC.registerMapRoute("covar", { subCommand, result, sideEffects, ...route });
+    EXEC.registerMapRoute("covar", {
+      groupDescription: "Inspect or edit the covariates on a heatmap.",
+      subCommand, result, sideEffects, ...route,
+    });
   }
 
   function fail(code, message) {
@@ -104,6 +109,7 @@
   covarRoute("get-list", {
     axis: true,
     description: "Return the covariate names for one axis, in display order.",
+    examples: [{ text: "covar get-list column", arguments: { axis: "column" } }],
     result: strings,
     execute: (map, { axis }) => map.getAxisCovariateOrder(axis).slice(),
   });
@@ -111,6 +117,7 @@
   covarRoute("get-values", {
     axis: true, parameters: [nameParam], errors: ["UNKNOWN_COVARIATE"],
     description: "Return a copy of the covariate's detail values in map order.",
+    preconditions: namedCovariate,
     result: { type: "array", items: { type: ["string", "number", "null"] } },
     execute(map, { axis, covariateName }) {
       lookup(map, covariateName, axis);
@@ -121,6 +128,7 @@
   covarRoute("show", {
     axis: true, parameters: [nameParam], errors: ["UNKNOWN_COVARIATE"],
     description: "Print a covariate's display settings and colors.",
+    preconditions: namedCovariate,
     execute(map, { axis, covariateName }, output) {
       const [, covariate] = lookup(map, covariateName, axis);
       const colors = covariate.color_map;
@@ -152,6 +160,7 @@
     ],
     errors: ["DUPLICATE_COVARIATE"], sideEffects: editsMap,
     description: "Create a covariate with missing values on the specified axis.",
+    preconditions: ["The name is not already used on that axis."],
     normalize(args) {
       if (!args.name.trim() || Object.hasOwn(Object.prototype, args.name) || args.name === "prototype") {
         fail("INVALID_ARGUMENTS", "Expected a non-empty, non-reserved covariate name.");
@@ -172,6 +181,7 @@
     axis: true, parameters: [nameParam, indexParam], errors: ["UNKNOWN_COVARIATE", "INDEX_OUT_OF_RANGE"],
     sideEffects: editsMap, normalize: normalizeIndex,
     description: "Move a covariate to a zero-based display position; the number of covariates means the end.",
+    preconditions: namedCovariate,
     execute(map, { axis, covariateName, index }, output) {
       lookup(map, covariateName, axis);
       const order = map.getAxisCovariateOrder(axis).slice();
@@ -225,6 +235,7 @@
   covarRoute("add-break", {
     axis: true, parameters: [nameParam, changePoint, colorParam, { ...indexParam, required: false }],
     description: "Insert a continuous breakpoint in numerical order, or insert a discrete category at the given index (append by default).",
+    preconditions: validPalette,
     sideEffects: editsMap, errors: [...breakErrors, "CONTINUOUS_INDEX_NOT_ALLOWED"], normalize: normalizeBreak,
     execute(map, { axis, covariateName, changePt, color, index }, output) {
       const palette = colorMap(map, axis, covariateName);
@@ -249,6 +260,7 @@
   covarRoute("change-break", {
     axis: true, parameters: [nameParam, indexParam, changePoint, colorParam],
     description: "Replace a breakpoint/category and color at a zero-based index. Continuous values must stay between their neighbors; renaming a category updates its data values.",
+    preconditions: validPalette,
     sideEffects: editsMap, errors: [...breakErrors, "BREAK_TOO_SMALL", "BREAK_TOO_BIG"], normalize: normalizeBreak,
     execute(map, { axis, covariateName, index, changePt, color }, output) {
       const palette = colorMap(map, axis, covariateName);
@@ -286,6 +298,7 @@
     axis: true, parameters: [nameParam, colorParam], errors: ["UNKNOWN_COVARIATE", "BAD_COLOR_MAP"],
     sideEffects: editsMap, normalize: normalizeColor,
     description: "Replace the color for missing covariate data.",
+    preconditions: validPalette,
     execute(map, { axis, covariateName, color }, output) {
       const palette = colorMap(map, axis, covariateName);
       if (palette.missing === color) return;
@@ -322,7 +335,11 @@
     covarRoute(subCommand, {
       parameters: valueParameters, description, sideEffects: editsMap,
       errors: [...axisLookups, "NO_SELECTION", "INDEX_OUT_OF_RANGE", "INVALID_VALUE"],
-      preconditions: ["Without --all, the viewer has selected indices on the target axis."],
+      preconditions: [
+        "The named covariate exists on the selected axis or is unique across axes if no axis is supplied.",
+        "Without --all, the viewer has selected indices on the target axis.",
+        ...(set ? [] : ["The covariate is continuous."]),
+      ],
       normalize(args) {
         if (Number(Boolean(args.axis)) + Number(Boolean(args.rowAxis)) + Number(Boolean(args.columnAxis)) > 1) {
           fail("INVALID_ARGUMENTS", "Use at most one of --axis, --row or --column.");

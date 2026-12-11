@@ -279,13 +279,17 @@
     },
   ];
 
-  function presetRoute(subCommand, { description, result = null, sideEffects = readOnly, fields = [], requiresPreset = true, execute }) {
+  function presetRoute(subCommand, {
+    description, result = null, sideEffects = readOnly, fields = [], requiresPreset = true, examples = [], execute,
+  }) {
     const specs = subCommand === "list" ? [] : [...presetFields, ...fields];
     const names = new Set(specs.map(spec => spec.name));
     EXEC.registerRoute("preset", {
       acceptLegacyTokens: true,
+      groupDescription: "Inspect or edit the viewer's color palette presets.",
       metadata: {
-        description, arguments: specs, result, sideEffects,
+        description, result, sideEffects, examples,
+        arguments: specs.map(spec => spec.name === "datatype" ? EXEC.withPrefixEnum(spec) : spec),
         preconditions: requiresPreset ? ["The named preset exists in the specified datatype."] : [],
         errors: requiresPreset ? ["INVALID_ARGUMENTS", "UNKNOWN_PRESET"] : ["INVALID_ARGUMENTS"],
       },
@@ -382,6 +386,11 @@
 
   presetRoute("get-colors", {
     description: "Return a copy of an existing preset's colors.",
+    examples: [{
+      text: 'preset get-colors continuous "Blue Red"',
+      arguments: { datatype: "continuous", name: "Blue Red" },
+      precondition: "The built-in Blue Red preset has not been removed.",
+    }],
     result: colorArray,
     execute: getter(preset => preset.colors.slice()),
   });

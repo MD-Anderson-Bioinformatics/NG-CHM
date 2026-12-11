@@ -19,7 +19,7 @@
   // New-style routes separate input-only middleware from execution. Keep both
   // kinds of command in the same registry so help can see both during migration.
   EXEC.registerRoute = function registerRoute(command, {
-    parse = noArguments, middleware = [], execute, help, metadata, acceptLegacyTokens = false,
+    parse = noArguments, middleware = [], execute, help, metadata, groupDescription, acceptLegacyTokens = false,
   }, subCommand = "") {
     if (!isSelector(command) || (subCommand !== "" && !isSelector(subCommand))) {
       throw new TypeError("A route needs a non-empty command name and valid subcommand selector.");
@@ -42,23 +42,45 @@
     const entry = registered || { routes: new Map() };
     const route = { subCommand, parse, middleware: validators, execute, help, contract };
     for (const name of [subCommand, ...aliases]) entry.routes.set(name, route);
+    if (!registered && groupDescription) entry.description = groupDescription;
     if (acceptLegacyTokens) entry.acceptLegacyTokens = true;
     if (!registered) UTIL.cmdRegistry.set(command, entry);
   };
 
-  // Discovery for migrated routes only; do not publish a partial global catalog.
-  EXEC.getRouteMetadata = function getRouteMetadata(command) {
-    const routes = UTIL.getCommand(command)?.routes;
-    if (!routes) return undefined;
-    const standalone = routes.get("");
-    if (standalone) return standalone.contract && { command, ...structuredClone(standalone.contract) };
-    const subCommands = Array.from(routes, ([name, route]) =>
-      name === route.subCommand && route.contract
-        ? { subCommand: name, ...structuredClone(route.contract) }
-        : null,
-    ).filter(Boolean);
-    return subCommands.length ? { command, subCommands } : undefined;
+  // Legacy commands and undocumented extension routes do not have contracts.
+  EXEC.getRouteMetadata = function getRouteMetadata(command, includedRoutes) {
+    const entry = UTIL.getCommand(command);
+    if (!entry?.routes) return undefined;
+    const describes = route => (includedRoutes === undefined || includedRoutes.has(route)) && route.contract;
+    const standalone = entry.routes.get("");
+    if (standalone) return describes(standalone) ? { ...describeRoute(command, standalone), command } : undefined;
+    const subCommands = [];
+    for (const [name, route] of entry.routes) {
+      if (name === route.subCommand && describes(route)) {
+        subCommands.push({ ...describeRoute(command, route), subCommand: name });
+      }
+    }
+    if (subCommands.length) return { command, description: groupDescription(command, entry), subCommands };
   };
+
+  function groupDescription(command, entry) {
+    return entry.description ?? `Subcommands for ${command}.`;
+  }
+
+  function describeRoute(command, route) {
+    const contract = structuredClone(route.contract);
+    const selector = route.subCommand ? { subCommand: route.subCommand } : {};
+    return {
+      ...contract,
+      usage: routeUsage(command, route),
+      examples: (contract.examples ?? []).map(({ text, arguments: args, precondition }) => ({
+        text,
+        tokens: PARSER.parseCommand(text),
+        object: { command, arguments: { ...args, ...selector } },
+        ...(precondition ? { precondition } : {}),
+      })),
+    };
+  }
 
   // Synchronous engine. The envelope is separate from the legacy raw result.
   EXEC.execCommand = function execCommand(input, options = {}) {
@@ -74,7 +96,7 @@
       if (entry.acceptLegacyTokens && !tokens && Object.hasOwn(inputArgs, "tokens")) {
         tokens = readLegacyTokens(inputArgs);
       }
-      if (entry.routes && tokens) {
+      if (entry.routes && tokens && command !== "help") {
         const grouped = !entry.routes.has("");
         const subCommand = grouped && tokens[0] !== "--help" ? tokens[0] : "";
         if (requestsRouteHelp(tokens, entry.routes.get(subCommand), subCommand ? 1 : 0, grouped)) {
@@ -83,7 +105,12 @@
           entry = UTIL.getCommand(command);
         }
       }
-      if (entry.routes) {
+      const helpTarget = command === "help" && tokens?.length ? UTIL.getCommand(tokens[0]) : null;
+      if (helpTarget && !helpTarget.routes) {
+        // Legacy help owns the entire token list and can supply a raw result.
+        response.input.inputJSON = { command, arguments: { tokens } };
+        if (!parseOnly) response.result = executeLegacy({ route: helpTarget.help }, tokens[0], tokens, sink);
+      } else if (entry.routes) {
         const { route, subCommand, args } = prepareRoute(entry.routes, command, tokens, inputArgs);
         const canonicalArgs = structuredClone(args);
         response.input.inputJSON = { command, arguments: subCommand ? { ...canonicalArgs, subCommand } : canonicalArgs };
@@ -92,8 +119,7 @@
         tokens = tokens || readLegacyTokens(inputArgs);
         response.input.inputJSON = { command, arguments: { tokens } };
         if (parseOnly) {
-          if (command === "help") resolveHelpTarget(tokens);
-          else checkLegacySelector(command, entry.subCommands, tokens);
+          checkLegacySelector(command, entry.subCommands, tokens);
         } else {
           response.result = executeLegacy(entry, command, tokens, sink);
         }
@@ -470,6 +496,16 @@
     return allowedValues[substrs.indexOf(param)];
   };
 
+  // Publish all inputs accepted by mustMatch without changing its canonical values.
+  EXEC.withPrefixEnum = function withPrefixEnum(spec) {
+    const { type, enum: values, minLength = 0 } = spec.schema;
+    if (type !== "string" || !values) return spec;
+    const prefixes = values.flatMap(value =>
+      Array.from({ length: value.length + 1 }, (_, length) => value.slice(0, length)),
+    ).filter(prefix => prefix.length >= minLength && values.filter(value => value.startsWith(prefix)).length === 1);
+    return { ...spec, schema: { ...spec.schema, enum: prefixes } };
+  };
+
   // Middleware that consumes the next arg and sets req.color to its value.
   EXEC.reqColor = function reqColor(req, res, next) {
     if (req.args.length == 0) {
@@ -533,65 +569,94 @@
     next();
   };
 
-  UTIL.registerCommand ("help", helpCommand, helpCommandHelp);
+  EXEC.registerRoute("help", {
+    acceptLegacyTokens: true,
+    metadata: {
+      description: "List viewer commands or show usage for a command or subcommand. The result and side effects described here apply only to built-in help.",
+      arguments: [
+        { name: "topic", metavar: "command", schema: { type: "string" }, description: "The command to describe." },
+        { name: "leaf", metavar: "subcommand", schema: { type: "string" }, description: "A subcommand or alias within that command." },
+      ],
+      usage: "help [command [subcommand]]",
+      examples: [{ text: "help search labels", arguments: { topic: "search", leaf: "labels" } }],
+      result: null,
+      errors: ["INVALID_ARGUMENTS", "UNKNOWN_COMMAND", "UNKNOWN_SUBCOMMAND"],
+      preconditions: [],
+      sideEffects: { readOnly: true, changesViewerState: false, emitsEvents: [] },
+    },
+    parse(tokens) {
+      if (tokens.at(-1) === "--help") {
+        tokens.pop();
+        if (!tokens.length) tokens.push("help");
+      }
+      if (tokens.length > 2) noArguments(tokens);
+      const args = {};
+      if (tokens.length) args.topic = tokens[0];
+      if (tokens.length === 2) args.leaf = tokens[1];
+      return args;
+    },
+    middleware: [args => {
+      if (Object.keys(args).some(key => !["topic", "leaf"].includes(key) || !isSelector(args[key])) ||
+          (Object.hasOwn(args, "leaf") && !Object.hasOwn(args, "topic"))) {
+        throw new CommandError("INVALID_ARGUMENTS", "Expected an optional command and its optional subcommand.");
+      }
+      resolveHelpTarget(args);
+      return args;
+    }],
+    execute(args, output) {
+      const target = resolveHelpTarget(args);
+      if (target) return renderHelp(target, output);
+      else {
+        output.write();
+        output.write("Append the --help flag to a command for help specific to that command.");
+        writeKnownCommands(output);
+      }
+    },
+  });
 
-  function helpCommandHelp(req, res) {
-    res.output.write("Usage: help [command [subcommand]]");
-  }
-
-  function resolveHelpTarget(tokens) {
-    if (!tokens.length) return null;
-    const [command, subCommand] = tokens;
+  function resolveHelpTarget({ topic: command, leaf: subCommand }) {
+    if (command === undefined) return null;
     const entry = UTIL.getCommand(command);
     if (!entry) throw new CommandError("UNKNOWN_COMMAND", `Unknown command: ${command}`);
-    const name = subCommand ? `${command} ${subCommand}` : command;
     const route = entry.routes?.get(subCommand || "");
     if (entry.routes && subCommand && !route) {
-      throw new CommandError("UNKNOWN_SUBCOMMAND", `${name}: unknown subcommand.`);
+      throw new CommandError("UNKNOWN_SUBCOMMAND", `${command} ${subCommand}: unknown subcommand.`);
     }
-    return { command, entry, route };
+    return { command, subCommand, entry, route };
   }
 
-  function helpCommand(req, res, next) {
-    const output = res.output;
-    const target = resolveHelpTarget(req.args);
-    if (target) {
-      const { command, entry, route } = target;
-      req.command = command;
-      if (!entry.routes) {
-        next(entry.help);
-      } else if (!route) {
-        output.write("Usage:");
-        for (const [subCommand, registered] of entry.routes) {
-          if (subCommand === registered.subCommand) output.write(routeUsage(command, registered));
+  function renderHelp({ command, subCommand, entry, route }, output) {
+    if (!entry.routes) {
+      // Explicit help historically passes the topic as both command and first arg.
+      return executeLegacy({ route: entry.help }, command, subCommand ? [command, subCommand] : [command], output);
+    } else if (!route) {
+      output.write(groupDescription(command, entry));
+      output.write("Usage:");
+      for (const [name, registered] of entry.routes) {
+        if (name === registered.subCommand) output.write(routeUsage(command, registered));
+      }
+    } else if (route.help) {
+      callSynchronous(route.help, output);
+    } else {
+      output.write(`Usage: ${routeUsage(command, route)}`);
+      const contract = route.contract;
+      if (contract) {
+        output.write(contract.description);
+        if (contract.aliases?.length) output.write(`Aliases: ${contract.aliases.join(", ")}`);
+        const options = (contract.arguments ?? []).filter(arg => arg.option);
+        if (options.length) {
+          output.write("Options:");
+          for (const arg of options) output.write(`${argumentSyntax(arg)}: ${arg.description}`);
         }
-      } else if (route.help) {
-        callSynchronous(route.help, output);
-      } else {
-        output.write(`Usage: ${routeUsage(command, route)}`);
-        const contract = route.contract;
-        if (contract) {
-          output.write(contract.description);
-          if (contract.aliases?.length) output.write(`Aliases: ${contract.aliases.join(", ")}`);
-          const options = (contract.arguments ?? []).filter(arg => arg.option);
-          if (options.length) {
-            output.write("Options:");
-            for (const arg of options) output.write(`${argumentSyntax(arg)}: ${arg.description}`);
-          }
-          for (const arg of (contract.arguments ?? []).filter(arg => !arg.option)) {
-            output.write(`${arg.metavar}: ${arg.description}`);
-          }
+        for (const arg of (contract.arguments ?? []).filter(arg => !arg.option)) {
+          output.write(`${arg.metavar}: ${arg.description}`);
         }
       }
-      return;
     }
-    output.write();
-    output.write(`Append the --help flag to a command for help specific to that command.`);
-    output.write();
-    next(UTIL.writeKnownCommands);
   }
 
   function routeUsage(command, route) {
+    if (route.contract?.usage) return route.contract.usage;
     const args = (route.contract?.arguments ?? []).map(arg => {
       const syntax = argumentSyntax(arg);
       return arg.required ? syntax : `[${syntax}]`;

@@ -2209,6 +2209,7 @@
 
   EXEC.registerMapRoute("redraw", {
     description: "Reinitialize the specified heatmap's axis labels and redraw the viewer.",
+    examples: [{ text: "redraw" }],
     result: null, // No return value.
     sideEffects: { readOnly: false, changesViewerState: true, emitsEvents: [] },
     execute(heatMap) {

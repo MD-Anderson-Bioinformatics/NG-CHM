@@ -27,7 +27,10 @@
   // Selection storage is still viewer-wide. A named map is resolved as before;
   // only commands that already use that map's data (select/covariate) do so here.
   function searchRoute(route) {
-    EXEC.registerMapRoute("search", route);
+    EXEC.registerMapRoute("search", {
+      groupDescription: "Search heatmap labels or covariates and manage the viewer selection.",
+      ...route,
+    });
   }
 
   searchRoute({
@@ -47,7 +50,7 @@
 
   searchRoute({
     subCommand: "labels",
-    description: "Search labels in the active viewer using the existing label search. With neither or both axis flags, search both axes.",
+    description: "Search labels in the active viewer. With neither or both axis flags, search both axes; --map does not change the search target.",
     parameters: [row, column, flag("regex", "--regex", "Pass the search text to the viewer as a regular expression."), query],
     result: null,
     sideEffects: { ...changesSelection, emitsEvents: ["makeHiLite"] },
@@ -60,7 +63,8 @@
 
   searchRoute({
     subCommand: "covariate",
-    description: "Add selections matching one category or continuous search expression for a uniquely named covariate.",
+    description: "Add selections matching one category or continuous search expression in the specified heatmap. Selections remain viewer-wide.",
+    preconditions: ["The covariate exists on exactly one axis; --row and --column do not disambiguate it."],
     parameters: [
       { ...row, description: "Accepted for compatibility; does not disambiguate covariates." },
       { ...column, description: "Accepted for compatibility; does not disambiguate covariates." },
@@ -108,7 +112,8 @@
   searchRoute({
     subCommand: "select",
     axis: true,
-    description: "Replace the selection on one axis with the specified zero-based indices. Gaps are not selectable.",
+    description: "Replace the viewer-wide selection on one axis. Indices are zero-based and checked against the specified heatmap. Gaps are not selectable.",
+    preconditions: ["Each supplied index is smaller than the selected heatmap's axis length."],
     parameters: [{
       name: "indices", metavar: "index", required: true, variadic: true,
       schema: { type: "array", minItems: 1, items: { anyOf: [indexSchema, { type: "string", pattern: "^[0-9]+$" }] } },
@@ -117,6 +122,11 @@
     result: null,
     sideEffects: changesSelection,
     errors: ["INDEX_OUT_OF_RANGE"],
+    examples: [{
+      text: "search select row 0",
+      arguments: { axis: "row", indices: [0] },
+      precondition: "Use a disposable viewer whose first row is not a structural gap.",
+    }],
     normalize(args) {
       if (!Array.isArray(args.indices) || !args.indices.length) {
         throw new EXEC.CommandError("INVALID_ARGUMENTS", "Expected a non-empty array of indices.");

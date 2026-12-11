@@ -141,3 +141,48 @@ preserves archive missing values, and all value edits leave structural gaps
 (`!CUT!`) intact. Continuous summaries use the map's summary-tile intervals.
 Input-only checks run in `parseOnly`; map-dependent checks such as bounds and
 category existence run before any edit.
+
+## Stage 8: Runtime discovery and help
+
+```js
+const { EXEC } = NgChm;
+const { status, result: catalog } = EXEC.execCommand('*metadata');
+EXEC.execCommand({ command: 'help', arguments: { topic: 'search', leaf: 'labels' } });
+```
+
+Run `help search labels` or `search labels --help` in the command dialog to
+see the same usage and options. Built-in help writes to the output sink,
+returns no value, and does not change viewer state. Explicit token-based help
+for a legacy command passes the target as both `req.command` and the first
+element of `req.args`, followed by the entire suffix unchanged. The callback
+interprets those tokens and can supply a raw `res.value`, including a Promise
+that the engine does not await. `parseOnly` preserves `arguments.tokens`
+without invoking the callback. Named legacy help (`topic`/`leaf`) still
+delegates after normal help validation. `*metadata` returns a catalog without
+a map or an output sink.
+`catalog.version` is the viewer version; `schemaVersion` is the catalog
+format revision. Group entries carry `description` and `subCommands`;
+standalone commands and subcommands describe their own argument and result
+schemas, error codes, preconditions, and viewer side effects. A leaf's
+`result: null` means no return value on success (`undefined` in JavaScript,
+omitted in JSON), not a JSON null result. `commonErrors` lists engine-level
+codes; `errorSchema` describes the separate `error` field. Validate a leaf's
+result only on success. For example, a failed preset getter preserves its raw
+`null` for linkout callers without claiming that as a successful result.
+
+Axis and datatype enums list accepted unambiguous prefixes; the execution
+engine still normalizes them to the full names. Examples provide equivalent
+text, tokens, and an object. Check their preconditions before running them.
+`parseOnly: true` validates invocation
+syntax and normalizes arguments; it does not check runtime map state or run
+mutations. Read `catalog.commands` to discover the current build, not a
+checked-in copy of its routes. `EXEC.getRouteMetadata('*metadata').result` is
+the Draft 2020-12 schema for the serialized catalog. The inventory and
+example round-trips are covered by `metadata.test.mjs`.
+
+The catalog describes only the viewer's built-in routes.
+Custom commands and routes registered afterward, including new leaves in a
+built-in group, remain callable and can provide local help but aren't
+published by `*metadata`, even if they supply metadata. Discovery is not an
+authorization or WebMCP exposure policy. No versioned reference is generated
+from the separate API Reference experiment.
