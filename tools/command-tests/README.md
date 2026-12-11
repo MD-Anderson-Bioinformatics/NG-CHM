@@ -41,7 +41,7 @@ normalize arguments without reading or changing viewer state. Only `execute`
 changes viewer state or produces a result. Route callbacks must be synchronous.
 
 ```js
-// Unmigrated commands use this temporary bridge, not a named-argument schema.
+// Older callers can still pass a token array inside the structured envelope.
 NgChm.EXEC.execCommand({ command: 'covar', arguments: { tokens: ['get-list', 'row'] } });
 ```
 
@@ -117,3 +117,27 @@ NgChm.EXEC.execCommand({ command: 'preset', arguments: {
 } });
 NgChm.EXEC.execCommand('preset get-colors continuous "My palette"');
 ```
+
+## Stage 7: Covariate routes
+
+`covar-routes.test.mjs` covers all twelve `covar` routes. `list` returns
+`{ row, column }` and still prints a summary; `get-list` and `get-values` return
+copies. Read and edit calls can use the current map or explicitly name a loaded
+map. `show` prints settings without returning structured data.
+
+```js
+NgChm.EXEC.execCommand({ command: 'covar', arguments: {
+  subCommand: 'add-break', axis: 'row', covariateName: 'Group',
+  changePt: 'New category', color: '#443388', index: 0,
+} });
+```
+
+Continuous breakpoints are inserted in numerical order (no explicit index);
+discrete categories append by default or accept an insertion index. Changing
+a discrete category also updates its detail and summary values. `set`, `add`,
+and `scale` use the viewer-wide selection unless `--all` or `all: true` is
+supplied. They infer the axis only when the covariate name is unique. Arithmetic
+preserves archive missing values, and all value edits leave structural gaps
+(`!CUT!`) intact. Continuous summaries use the map's summary-tile intervals.
+Input-only checks run in `parseOnly`; map-dependent checks such as bounds and
+category existence run before any edit.

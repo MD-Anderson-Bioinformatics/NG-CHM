@@ -364,10 +364,10 @@
         displayName = displayName.substring(0, 20) + "...";
       }
       helpTable.addBlankSpace();
-      helpTable.addRow(["Covariate:", displayName]);
+      helpTable.addRow(["Covariate:", document.createTextNode(displayName)]);
       helpTable.addBlankSpace();
-      helpTable.addRow(["Label:", label]);
-      helpTable.addRow(["Value:", value]);
+      helpTable.addRow(["Label:", document.createTextNode(label ?? "")]);
+      helpTable.addRow(["Value:", document.createTextNode(value ?? "")]);
       helpTable.addBlankSpace();
 
       // Generate the color scheme diagram
@@ -386,7 +386,7 @@
             }
           }
           const threshBox = thresholds[i] + " " + countPctStr (valSelected, hoveredBarValues.length);
-          helpTable.addRow([ genColorBox(colors[i]), threshBox ]);
+          helpTable.addRow([ genColorBox(colors[i]), document.createTextNode(threshBox) ]);
         } else {
           const thresh = Number(thresholds[i]);
           for (const classBarVal of hoveredBarValues) {

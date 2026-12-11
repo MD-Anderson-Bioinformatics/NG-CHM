@@ -14,6 +14,8 @@ const commandScripts = new Set([
   'Linkout.js',
   'CommandMode.js',
   'HeatMapRep.js',
+  'ColorMapManager.js',
+  'HeatMapClass.js',
   'SearchState.js',
   'UI-Manager.js',
   'HeatMapCommands.js',

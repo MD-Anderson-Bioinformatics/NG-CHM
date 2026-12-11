@@ -101,7 +101,7 @@ test('registration rejects async handlers and duplicate or conflicting names', (
   assert.throws(() => EXEC.registerRoute('async', { async execute() {} }), /synchronous/);
   assert.throws(() => EXEC.registerRoute('counter', standalone, 'add'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('counter', standalone), /conflicting/);
-  assert.throws(() => EXEC.registerRoute('covar', standalone, 'extra'), /conflicting/);
+  assert.throws(() => EXEC.registerRoute('help', standalone, 'extra'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('heatmap', standalone, 'show'), /conflicting/);
   assert.throws(() => EXEC.registerRoute('heatmap', { ...standalone, metadata: { aliases: ['info'] } }, 'extra'), /conflicting/);
   assert.equal(EXEC.execCommand('heatmap extra').error.code, 'UNKNOWN_SUBCOMMAND');
@@ -150,23 +150,22 @@ test('a returned promise is rejected without advertising a pending result', () =
 });
 
 test('legacy commands share the envelope and preserve raw results without an output sink', () => {
-  const { NgChm: { EXEC, MMGR }, messages } = loadCommands();
-  MMGR.getHeatMap().getAxisCovariateOrder = () => ['Example covariate'];
-  const command = { command: 'covar', arguments: { tokens: ['get-list', '--map', 'Current Map', 'row'] } };
-  for (const input of ['covar get-list --map "Current Map" row', ['covar', ...command.arguments.tokens], command]) {
+  const { NgChm: { EXEC, UTIL }, messages } = loadCommands();
+  const leaves = new Map([['list', { route: (_req, res) => { res.value = ['Example']; } }]]);
+  const help = () => {};
+  UTIL.registerCommand('legacy', (req, res, next) => EXEC.doSubCommand(leaves, help, req, res, next), help, leaves);
+  const command = { command: 'legacy', arguments: { tokens: ['list'] } };
+  for (const input of ['legacy list', ['legacy', ...command.arguments.tokens], command]) {
     const response = EXEC.execCommand(input);
     assert.equal(response.status, 'success');
     assert.deepEqual(plain(response.input.inputJSON), command);
-    assert.deepEqual(plain(response.result), ['Example covariate']);
+    assert.deepEqual(plain(response.result), ['Example']);
   }
-  const missing = EXEC.execCommand('covar get-list --map "Not a map" row');
-  assert.equal(missing.status, 'error');
-  assert.match(missing.error.message, /did not find a heatmap called Not a map/);
+  const missing = EXEC.execCommand('legacy wrong');
+  assert.equal(missing.error.code, 'UNKNOWN_SUBCOMMAND');
   assert.equal(missing.result, undefined);
-  assert.equal(EXEC.execCommand('covar wrong').error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'covar', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
-  assert.equal(EXEC.execCommand({ command: 'covar', arguments: { tokens: ['get-list', 1] } }).error.code, 'INVALID_ARGUMENTS');
-  assert.equal(EXEC.execCommand('covar get-list both').error.code, 'INVALID_ARGUMENTS');
+  assert.equal(EXEC.execCommand({ command: 'legacy', arguments: { tokens: ['wrong'] } }).error.code, 'UNKNOWN_SUBCOMMAND');
+  assert.equal(EXEC.execCommand({ command: 'legacy', arguments: { tokens: ['list', 1] } }).error.code, 'INVALID_ARGUMENTS');
   assert.deepEqual(messages, { logs: [], errors: [] });
 });
 

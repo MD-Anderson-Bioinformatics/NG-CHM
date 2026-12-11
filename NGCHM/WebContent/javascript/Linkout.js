@@ -997,13 +997,14 @@ var linkoutsVersion = "undefined";
     var body = table.getElementsByClassName("labelMenuBody")[0];
     var row = body.insertRow();
     var cell = row.insertCell();
+    const heading = document.createElement("b");
     if (type === "multi") {
-      cell.innerHTML = "<b>Linkouts for entire selection:</b>";
+      heading.textContent = "Linkouts for entire selection:";
     } else {
-      let labelVal = heatMap.getVisibleLabel (LNK.selection, axis);
-      labelVal = heatMap.getLabelText(labelVal, axis);
-      cell.innerHTML = "<b>Linkouts for: " + labelVal + "</b>";
+      const labelVal = heatMap.getVisibleLabel(LNK.selection, axis);
+      heading.textContent = "Linkouts for: " + heatMap.getLabelText(labelVal, axis);
     }
+    cell.appendChild(heading);
   };
 
   function addMenuItemToTable (heatMap, axis, table, linkout, addedHeader) {

@@ -701,33 +701,76 @@
       return covariateDetails;
     };
 
-    HeatMap.prototype.summarizeCovariate = function (axis, covariateName, dataType) {
-      const cvData = this.getAxisCovariateData(axis)[covariateName];
-      if (!cvData.hasOwnProperty("svalues")) {
-        // Nothin to do if no summary values.
-        return;
+    function numericCovariateValue(value) {
+      // Archives can store numbers as strings; null and blank aren't zero.
+      return typeof value === "number" || (typeof value === "string" && value.trim())
+        ? Number(value) : NaN;
+    }
+
+    function covariateMeanAfterOverflow(values, start, end, count) {
+      // Every finite double is an integer multiple of 2**-1074. Re-sum in
+      // those units so cancellation retains even subnormal contributions.
+      const bits = new DataView(new ArrayBuffer(8));
+      // The archive tool's minifier targets ES2018 syntax, so avoid BigInt literals.
+      const zero = BigInt(0);
+      const one = BigInt(1);
+      const two = BigInt(2);
+      const fractionBits = BigInt(52);
+      const fractionMask = (one << fractionBits) - one;
+      const exponentMask = BigInt(0x7ff);
+      let sum = zero;
+      for (let i = start; i < end; i++) {
+        const value = numericCovariateValue(values[i]);
+        if (!Number.isFinite(value)) continue;
+        bits.setFloat64(0, value);
+        const encoded = bits.getBigUint64(0);
+        const exponent = (encoded >> fractionBits) & exponentMask;
+        let units = encoded & fractionMask;
+        if (exponent !== zero) units = (units | (one << fractionBits)) << (exponent - one);
+        sum += value < 0 ? -units : units;
       }
-      // The "trickiest" park of this function is getting the number of detail values
-      // for each summary value correct.  Rather than risk having two separate loops
-      // (one for discrete, the other for continuous covariates) that could diverge
-      // over time, I kept just a single loop and handle the discrete and continuous
-      // cases separately within the loop.
-      const scale = cvData.values.length / cvData.svalues.length;
-      let didx = 0;
-      for (let ii = 0; ii < cvData.svalues.length; ii++) {
-        const dlim = Math.floor(scale * (ii + 1) - 1e-10);
+
+      // Divide in integer space, rounding the 53-bit significand (or a
+      // subnormal) to nearest, ties to even, before converting to Number.
+      const magnitude = sum < zero ? -sum : sum;
+      const divisor = BigInt(count);
+      const shift = Math.max(0, (magnitude / divisor).toString(2).length - 53);
+      const unit = divisor << BigInt(shift);
+      let significand = magnitude / unit;
+      const twiceRemainder = two * (magnitude % unit);
+      if (twiceRemainder > unit || (twiceRemainder === unit && significand % two !== zero)) significand++;
+      const mean = Number(significand) * 2 ** (shift - 1074);
+      return sum < zero ? -mean : mean;
+    }
+
+    HeatMap.prototype.summarizeCovariate = function (axis, covariateName, dataType) {
+      const { values, svalues } = this.getAxisCovariateData(axis)[covariateName];
+      if (!svalues) return;
+      // Align with the summary tiles: bin i starts at i * interval in the
+      // zero-based detail array, and the last bin can be short. Older archive
+      // aggregates may differ because the generator flushed at index 0, then
+      // at each interval, rather than at the end of each tile-aligned window.
+      const level = MAPREP.SUMMARY_LEVEL;
+      const interval = Number(MAPREP.isRow(axis) ? this.getRowSummaryRatio(level) : this.getColSummaryRatio(level));
+      svalues.length = Math.ceil(values.length / interval);
+      for (let ii = 0; ii < svalues.length; ii++) {
+        const start = ii * interval;
+        const end = Math.min(start + interval, values.length);
         let discCounts = new Map(); // For discrete covariates.
-        let total = 0.0; // For continuous covariate. Total of non-Nan values.
-        let count = 0; // For continuous covariate. Number of non-NaN values.
-        while (didx < dlim) {
-          const dval = cvData.values[didx++];
+        let total = 0;
+        let count = 0;
+        let cuts = 0;
+        for (let didx = start; didx < end; didx++) {
+          const dval = values[didx];
           if (dataType == "discrete") {
             // Increment the number of times we've seen this value.
             discCounts.set(dval, (discCounts.get(dval) || 0) + 1);
+          } else if (dval === "!CUT!") {
+            cuts++;
           } else {
-            if (!isNaN(dval)) {
-              // Total the non-NaN values.
-              total += dval;
+            const numeric = numericCovariateValue(dval);
+            if (Number.isFinite(numeric)) {
+              total += numeric;
               count++;
             }
           }
@@ -745,9 +788,13 @@
               modeVal = val;
             }
           }
-          cvData.svalues[ii] = modeVal;
+          svalues[ii] = modeVal;
+        } else if (count > 0) {
+          svalues[ii] = Number.isFinite(total) ? total / count : covariateMeanAfterOverflow(values, start, end, count);
         } else {
-          cvData.svalues[ii] = count == 0 ? NaN : total / count;
+          // A whole window of cuts remains a gap. For other empty windows,
+          // use the archive missing marker; NaN would serialize as null.
+          svalues[ii] = cuts === end - start ? "!CUT!" : "NA";
         }
       }
     };

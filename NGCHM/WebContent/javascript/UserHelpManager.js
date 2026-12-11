@@ -35,7 +35,7 @@
   // mouse is hovering over the element and removes it when the mouse moves away.
   //
   // The handler will display and clear tooltips if the mouse hovers over an element long enough.
-  // Add a tooltip to an HTML element by setting the data-tooltip property.
+  // Set data-tooltip-text for literal text or data-tooltip for existing markup.
   (function () {
     document.addEventListener("mouseover", mouseover, { passive: true });
     document.addEventListener("mouseout", mouseout, { passive: true });
@@ -60,7 +60,10 @@
     function mouseover(ev) {
       const tt = findMajorNode(ev.target);
       tt.dataset.hovering = "";
-      if (tt.dataset.tooltip) {
+      if (tt.dataset.tooltipText !== undefined) {
+        const text = tt.dataset.tooltipText;
+        UHM.hlp(tt, UTIL.newTxt(text), text.length * 9, 0);
+      } else if (tt.dataset.tooltip) {
         let text = tt.dataset.tooltip;
         if (tt.disabled && tt.dataset.disabledReason) {
           text += " " + tt.dataset.disabledReason;
@@ -74,6 +77,7 @@
       while (node) {
         if (
           node.tagName.toLowerCase() == "button" ||
+          node.dataset.hasOwnProperty("tooltipText") ||
           node.dataset.hasOwnProperty("tooltip") ||
           node.dataset.hasOwnProperty("title")
         ) {
@@ -139,35 +143,20 @@
     UHM.setTableRow(helpContents, ["&nbsp;Value:", pixelInfo.value]);
     UHM.setTableRow(helpContents, ["&nbsp;Row:", pixelInfo.rowLabel]);
     UHM.setTableRow(helpContents, ["&nbsp;Column:", pixelInfo.colLabel]);
-    if (pixelInfo.rowCovariates.length > 0) {
+    for (const [axis, covariates] of [["Row", pixelInfo.rowCovariates], ["Column", pixelInfo.colCovariates]]) {
+      if (!covariates.length) continue;
       helpContents.insertRow().innerHTML = UHM.formatBlankRow();
       UHM.setTableRow(
         helpContents,
-        ["&nbsp;<u>" + "Row Covariates" + "</u>", "&nbsp;"],
+        [`&nbsp;<u>${axis} Covariates</u>`, "&nbsp;"],
         2,
       );
-      pixelInfo.rowCovariates.forEach((cv) => {
+      covariates.forEach((cv) => {
         const displayName =
           cv.name.length > 20 ? cv.name.substring(0, 20) + "..." : cv.name;
         UHM.setTableRow(helpContents, [
-          "&nbsp;&nbsp;&nbsp;" + displayName + ":" + "</u>",
-          cv.value,
-        ]);
-      });
-    }
-    if (pixelInfo.colCovariates.length > 0) {
-      helpContents.insertRow().innerHTML = UHM.formatBlankRow();
-      UHM.setTableRow(
-        helpContents,
-        ["&nbsp;<u>" + "Column Covariates" + "</u>", "&nbsp;"],
-        2,
-      );
-      pixelInfo.colCovariates.forEach((cv) => {
-        const displayName =
-          cv.name.length > 20 ? cv.name.substring(0, 20) + "..." : cv.name;
-        UHM.setTableRow(helpContents, [
-          "&nbsp;&nbsp;&nbsp;" + displayName + ":" + "</u>",
-          cv.value,
+          document.createTextNode(`\u00a0\u00a0\u00a0${displayName}:`),
+          document.createTextNode(cv.value ?? ""),
         ]);
       });
     }
@@ -179,18 +168,22 @@
    **********************************************************************************/
   UHM.pasteHelpContents = pasteHelpContents;
   function pasteHelpContents() {
-    var el = document.getElementById("helpTable");
-    window
-      .open("", "", "width=500,height=330,resizable=1")
-      .document.write(el.innerText.replace(/(\r\n|\n|\r)/gm, "<br>"));
+    const helpTable = document.getElementById("helpTable");
+    if (!helpTable) return;
+    const popup = window.open("", "", "width=500,height=330,resizable=1");
+    if (!popup) return;
+    const text = popup.document.createElement("pre");
+    text.style.whiteSpace = "pre-wrap";
+    text.style.font = "inherit";
+    text.style.margin = "0";
+    text.textContent = helpTable.innerText;
+    popup.document.body.appendChild(text);
   }
 
   /**********************************************************************************
    * FUNCTION - hlp: The purpose of this function is to generate a
    * pop-up help panel (tooltip) for the specified user interface element.
-   * The popup title, if any, will be obtained from the element's title dataset property.
-   * The popup text will be obtained from the element's intro dataset property,
-   * if it exists, or from the text parameter.
+   * Pass a Text node for literal text. String content retains legacy markup support.
    * Normally the tooltip is displayed just below the top-left corner of the element.
    * If reverse is specified, the tooltip will be positioned width pixels to the
    * left of the default position.
@@ -212,13 +205,13 @@
         return;
       }
       const elemPos = UHM.getElemPosition(element);
-      const title = UTIL.newElement("span.title", {}, [
-        UTIL.newTxt(element.dataset.title || ""),
-      ]);
-      const content = UTIL.newElement("span.intro", {}, [
-        element.dataset.intro || text,
-      ]);
-      const helptext = UTIL.newElement("div#bubbleHelp", {}, [title, content]);
+      const font = UTIL.newElement("font", { size: "2", color: "#0843c1" });
+      if (text instanceof Text) {
+        font.appendChild(text);
+      } else {
+        font.innerHTML = String(text);
+      }
+      const helptext = UTIL.newElement("div#bubbleHelp", {}, UTIL.newElement("b", {}, font));
       if (reverse !== undefined) {
         let popupPosn = elemPos.left - width;
         if (popupPosn < 0) popupPosn = 0;
@@ -227,8 +220,6 @@
         helptext.style.left = elemPos.left + "px";
       }
       helptext.style.top = elemPos.top + 40 + "px";
-      helptext.innerHTML =
-        "<b><font size='2' color='#0843c1'>" + text + "</font></b>";
       helptext.style.display = "inherit";
       bodyElem.appendChild(helptext);
       popupTimeoutId = null;

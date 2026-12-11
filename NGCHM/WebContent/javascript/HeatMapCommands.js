@@ -136,8 +136,8 @@
     description: "Use row or column; unambiguous prefixes are accepted.",
   };
 
-  // Shared by migrated routes that target a map. The legacy helpers above
-  // remain available for covar until it is migrated.
+  // Shared by registered routes that target a map. Keep the earlier helpers
+  // available to legacy callers during the command migration.
   EXEC.registerMapRoute = function registerMapRoute(command, {
     subCommand, axis = false, parameters = [], normalize = args => args,
     errors = [], preconditions = [], execute, ...metadata

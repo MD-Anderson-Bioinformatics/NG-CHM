@@ -838,37 +838,41 @@
     orderedItems.sort((a, b) =>
       a.localeCompare(b, undefined, { sensitivity: "base" }),
     );
-    //Set text to display on closed check box dropdown (can be set to '' for no text)
-    selectBox.innerHTML =
-      "<select><option>" +
-      boxText +
-      "</option></select><div id='overSelect' class='dropDownOverSelect'></div>";
-    //Create html for all check box rows
-    var boxes = "";
-    for (var i = 0; i < orderedItems.length; i++) {
-      boxes =
-        boxes +
-        "<label for='" +
-        orderedItems[i] +
-        "' ><input type='checkBox' class='srchCovCheckBox' value='" +
-        orderedItems[i] +
-        "' name='" +
-        orderedItems[i] +
-        "'>" +
-        orderedItems[i] +
-        "</input></label>";
+    // Set the text to display on the closed checkbox dropdown.
+    const select = document.createElement("select");
+    const option = document.createElement("option");
+    option.textContent = boxText;
+    select.appendChild(option);
+    const overlay = document.createElement("div");
+    overlay.id = "overSelect";
+    overlay.className = "dropDownOverSelect";
+    selectBox.replaceChildren(select, overlay);
+
+    // Keep category labels and values literal, including punctuation.
+    const boxes = document.createDocumentFragment();
+    for (const item of orderedItems) {
+      boxes.appendChild(makeCheckBox(item, item));
     }
+    boxes.appendChild(makeCheckBox("Missing", "missing"));
     if (items.length > 20) {
       checkBoxes.style.height = maxHeight;
     } else {
       checkBoxes.style.height = (items.length + 1) * 18 + "px";
     }
-    checkBoxes.innerHTML =
-      boxes +
-      "<label for='Missing'><input type='checkBox' class='srchCovCheckBox' value='missing' name='missing'>Missing</input></label>";
-    checkBoxes.querySelectorAll("label").forEach((label) => {
+    checkBoxes.replaceChildren(boxes);
+
+    function makeCheckBox(text, value) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.className = "srchCovCheckBox";
+      input.value = value;
+      input.name = value;
+      label.htmlFor = text;
       label.onclick = toggleLabel;
-    });
+      label.append(input, document.createTextNode(text));
+      return label;
+    }
 
     function toggleLabel(event) {
       UTIL.toggleCheckBox(event, event.target);

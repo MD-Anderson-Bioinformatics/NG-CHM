@@ -2521,6 +2521,15 @@
     }
   };
 
+  function isCovariateLabel(axis) {
+    return axis === "RowCovar" || axis === "ColumnCovar";
+  }
+
+  function setCovariateLabelText(div, text, longText) {
+    div.textContent = text;
+    div.dataset.tooltipText = longText;
+  }
+
   /************************************************************************************************
    * FUNCTION - addLabelDiv: This function adds a label div element to a specific detail map item
    ************************************************************************************************/
@@ -2611,7 +2620,12 @@
     div.style.fontSize = fontSize.toString() + "pt";
     div.style.fontFamily = "sans-serif";
     div.style.fontWeight = "bold";
-    div.innerHTML = text;
+    const covariateLabel = isCovariateLabel(axis);
+    if (covariateLabel) {
+      setCovariateLabelText(div, text, longText);
+    } else {
+      div.innerHTML = text;
+    }
 
     parent.appendChild(div);
     if (div.parentElement !== parent) {
@@ -2622,7 +2636,7 @@
       });
     }
 
-    if (text !== "<" && text !== "..." && text.length > 0) {
+    if (text.length > 0 && (covariateLabel || (text !== "<" && text !== "..."))) {
       div.addEventListener(
         "click",
         mapItem.labelCallbacks.labelClick,
@@ -2633,9 +2647,12 @@
         mapItem.labelCallbacks.labelRightClick,
         UTIL.passiveCompat({ capture: false, passive: false }),
       );
-      div.onmouseover = function () {
-        UHM.hlp(this, longText, longText.length * 9, 0);
-      };
+      // Covariates use the delegated plain-text tooltip handler.
+      if (!covariateLabel) {
+        div.onmouseover = function () {
+          UHM.hlp(this, longText, longText.length * 9, 0);
+        };
+      }
       div.onmouseleave = UHM.hlpC;
       div.addEventListener(
         "touchstart",
@@ -2667,7 +2684,7 @@
         UTIL.passiveCompat({ passive: false }),
       );
     }
-    if (text == "...") {
+    if (!covariateLabel && text == "...") {
       const listenOpts = UTIL.passiveCompat({ capture: false, passive: false });
       div.addEventListener(
         "mouseover",
@@ -2736,7 +2753,11 @@
     div.style.fontSize = fontSize.toString() + "pt";
     //div.style.fontFamily = 'sans-serif';
     //div.style.fontWeight = 'bold';
-    div.innerText = text;
+    if (isCovariateLabel(axis)) {
+      setCovariateLabelText(div, text, longText);
+    } else {
+      div.innerText = text;
+    }
     div.dataset.index = index;
   };
 

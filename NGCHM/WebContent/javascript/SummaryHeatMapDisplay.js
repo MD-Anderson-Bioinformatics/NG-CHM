@@ -1207,7 +1207,7 @@
     if (itemElem === null) {
       itemElem = document.createElement("Div");
       itemElem.id = itemId;
-      itemElem.innerHTML = boundVal;
+      itemElem.textContent = boundVal;
       itemElem.className = "classLabel";
       if (isRowVal) {
         itemElem.style.fontSize = "9pt";
