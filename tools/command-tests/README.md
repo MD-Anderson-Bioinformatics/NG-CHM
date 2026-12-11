@@ -186,3 +186,49 @@ built-in group, remain callable and can provide local help but aren't
 published by `*metadata`, even if they supply metadata. Discovery is not an
 authorization or WebMCP exposure policy. No versioned reference is generated
 from the separate API Reference experiment.
+
+## Stage 9: Optional browser WebMCP tool
+
+Open the top-level viewer in a Chromium build with the experimental
+[WebMCP imperative API](https://developer.chrome.com/docs/ai/webmcp/imperative-api)
+enabled, and add `?webmcp=1` to the viewer URL (or `&webmcp=1` if it already
+has query parameters). Viewers in iframes, viewers without the opt-in, and
+viewers in unsupported browsers do not register a tool. A widget embedded
+directly in a top-level host page can opt in via the host page's URL. There
+is no server dependency or origin trial token in the viewer. Use the opt-in
+only with data you intend to make available to the browser's WebMCP clients:
+even read-only results can include private map names, metadata, and labels.
+
+The browser discovers one tool, `ng-chm-viewer-command`. Its allowlist is
+`heatmap list`, `heatmap info` (alias `heatmap show`), `heatmap get-label-types`,
+and `heatmap get-labels`. The same allowlist is enforced before viewer command
+validation and execution; a custom route, help redirect, or mutating command
+cannot be reached through the tool. The in-page `*metadata` catalog describes
+the full built-in viewer API, not the narrower WebMCP surface. There is no
+cross-origin exposure configured.
+
+The tool takes a single `command` field, using any of the following forms:
+
+```js
+{ command: 'heatmap get-labels row' }
+{ command: ['heatmap', 'get-labels', 'row'] }
+{ command: { command: 'heatmap', arguments: { subCommand: 'get-labels', axis: 'row' } } }
+```
+
+Each returns `{ status: 'success', result }` or
+`{ status: 'error', error: { code, message } }`, without writing to command
+output. The adapter adds `COMMAND_NOT_EXPOSED` for unsupported routes. With
+no map loaded, `heatmap list` returns `[]` and map-specific queries report
+`NO_MAPS` or `MAP_NOT_FOUND`. Named WebMCP requests use named arguments, not
+the viewer's separate `arguments.tokens` compatibility form.
+
+To verify native registration and invocation in an enabled browser:
+
+```js
+const context = document.modelContext;
+const tool = (await context.getTools()).find(t => t.name === 'ng-chm-viewer-command');
+JSON.parse(await context.executeTool(tool, { command: 'heatmap list' }));
+```
+
+`webmcp.test.mjs` covers the adapter against the real viewer command engine
+with a stub browser registration API. The native browser check is separate.

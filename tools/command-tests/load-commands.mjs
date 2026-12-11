@@ -11,6 +11,7 @@ const commandScripts = new Set([
   'CompatibilityManager.js',
   'ExecCommand.js',
   'CommandMetadata.js',
+  'WebMCP.js',
   'ColorPalettes.js',
   'PluginInstanceManager.js',
   'Linkout.js',
@@ -80,12 +81,14 @@ export function loadCommands(globals = {}) {
     HTMLElement: Element,
     document: {
       body: new Element(),
+      modelContext: globals.modelContext,
       createElement: () => new Element(),
       getElementById: (id) => elements.get(id) ?? null,
     },
     location: { search: '' },
     navigator: { userAgent: 'Chrome' },
     structuredClone,
+    URLSearchParams,
     addEventListener() {},
     removeEventListener() {},
     console: {
@@ -96,6 +99,7 @@ export function loadCommands(globals = {}) {
     ...globals,
   });
   context.window = context;
+  context.top = globals.top ?? context;
 
   function fixtureMap(name, rowLabels, columnLabels) {
     const layers = [

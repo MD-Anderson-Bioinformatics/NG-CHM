@@ -165,6 +165,8 @@
     }
     return false;
   }
+  // Internal syntax check for adapters that gate dispatch before route parsing.
+  EXEC.requestsRouteHelp = requestsRouteHelp;
 
   function prepareRoute(routes, command, tokens, inputArgs) {
     const grouped = !routes.has("");
