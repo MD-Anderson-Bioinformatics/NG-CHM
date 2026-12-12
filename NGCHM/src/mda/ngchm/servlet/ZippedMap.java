@@ -66,10 +66,17 @@ public class ZippedMap extends HttpServlet {
     return matches.length == 0 ? null : matches[0].toPath();
   }
 
+  private void walkMapEntries(Path directory, int depth, SimpleFileVisitor<Path> visitor) throws IOException {
+    // Filter the reserved root entry before handing any path to the file tree walker.
+    try (var entries = Files.newDirectoryStream(directory, path -> !DescriptorStore.STAGING.equals(path.getFileName().toString()))) {
+      for (Path entry : entries) Files.walkFileTree(entry, Collections.emptySet(), depth, visitor);
+    }
+  }
+
   private void writeTileInventory(Path directory, HttpServletResponse response) throws IOException {
     List<Map<String, Object>> tiles = new ArrayList<>();
     // Tiles are exactly layer/level/name; do not scan deeper assets or open tile payloads.
-    Files.walkFileTree(directory, Collections.emptySet(), 3, new SimpleFileVisitor<Path>() {
+    walkMapEntries(directory, 2, new SimpleFileVisitor<Path>() {
       @Override
       public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
         String name = file.getFileName().toString();
@@ -88,10 +95,10 @@ public class ZippedMap extends HttpServlet {
     JSONValue.writeJSONString(tiles, response.getWriter());
   }
 
-  private void writeZip(Path directory, String config, String data, ZipOutputStream zip) throws IOException {
+  private void writeZip(Path directory, byte[] config, byte[] data, ZipOutputStream zip) throws IOException {
     Path configPath = directory.resolve(MAP_CONFIG);
     Path dataPath = directory.resolve(MAP_DATA);
-    Files.walkFileTree(directory, new SimpleFileVisitor<Path>() {
+    class ZipVisitor extends SimpleFileVisitor<Path> {
       private boolean hasConfig;
       private boolean hasData;
 
@@ -106,7 +113,7 @@ public class ZippedMap extends HttpServlet {
         if (!attributes.isRegularFile()) throw new IOException("Cannot archive map entry: " + file);
         hasConfig |= file.equals(configPath);
         hasData |= file.equals(dataPath);
-        String replacement = file.equals(configPath) ? config : file.equals(dataPath) ? data : null;
+        byte[] replacement = file.equals(configPath) ? config : file.equals(dataPath) ? data : null;
         String path = mapLocation.toPath().relativize(file).toString().replace(File.separatorChar, '/');
         zip.putNextEntry(new ZipEntry(path));
         if (replacement == null) {
@@ -114,21 +121,16 @@ public class ZippedMap extends HttpServlet {
             throw new IOException("Map entry changed length during export: " + file);
           }
         } else {
-          zip.write(replacement.getBytes(StandardCharsets.UTF_8));
+          zip.write(replacement);
         }
         zip.closeEntry();
         return FileVisitResult.CONTINUE;
       }
 
-      @Override
-      public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
-        if (error != null) throw error;
-        if (dir.equals(directory) && (!hasConfig || !hasData)) {
-          throw new IOException("Map descriptors missing from archive");
-        }
-        return FileVisitResult.CONTINUE;
-      }
-    });
+    }
+    ZipVisitor visitor = new ZipVisitor();
+    walkMapEntries(directory, Integer.MAX_VALUE, visitor);
+    if (!visitor.hasConfig || !visitor.hasData) throw new IOException("Map descriptors missing from archive");
   }
 
   private static String descriptorText(Object value) {
@@ -188,12 +190,25 @@ public class ZippedMap extends HttpServlet {
       return;
     }
 
+    byte[] configBytes = config == null ? null : config.getBytes(StandardCharsets.UTF_8);
+    byte[] dataBytes;
+    if (both) {
+      dataBytes = data.getBytes(StandardCharsets.UTF_8);
+    } else {
+      // A legacy export may read one or both descriptors from disk. Snapshot
+      // them together with respect to original writes, without locking tile IO.
+      synchronized (DescriptorStore.LOCK) {
+        if (configBytes == null) configBytes = Files.readAllBytes(directory.resolve(MAP_CONFIG));
+        dataBytes = Files.readAllBytes(directory.resolve(MAP_DATA));
+      }
+    }
+
     // Complete the archive before committing a successful download response.
     // A failed tile or descriptor read must not turn into a partial ZIP with HTTP 200.
     Path archive = Files.createTempFile("ngchm-export-", ".zip");
     try {
       try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive)))) {
-        writeZip(directory, config, data, zip);
+        writeZip(directory, configBytes, dataBytes, zip);
       }
       response.setContentType(both ? "application/vnd.ngchm+zip" : "application/zip");
       response.setContentLengthLong(Files.size(archive));

@@ -257,9 +257,11 @@ with a stub browser registration API. The native browser check is separate.
 `archive.test.mjs` saves and reopens fixture ZIPs with separate directory and
 display names, duplicate display names, and names containing `tile`. It also
 checks that untouched entries keep their bytes. `save-ui.test.mjs` verifies
-that a failed or outdated server response does not clear unsaved changes.
-**Save to .ngchm** from a server-backed map requires the updated export endpoint
-and saves both descriptors to a new archive.
+that **Save original** sends config and only sends `mapData.json` when changed
+(or when a prior write could not be confirmed). A failed or outdated response
+does not mark unsaved changes clean. It also tests plugin timeouts and late
+replies, explicit consent, and cancellation before the POST. **Save to .ngchm**
+continues to save both descriptors to a new archive.
 
 Run the server checks with JDK 11 and the Apache Tomcat 9 embedded core and
 `javax.annotation-api` JARs on `TOMCAT_CLASSPATH`:
@@ -270,8 +272,32 @@ TOMCAT_CLASSPATH=/path/to/tomcat-embed-core.jar:/path/to/javax.annotation-api.ja
 ```
 
 The harness starts a loopback-only servlet container with a disposable map
-repository. It checks both descriptors and preserved tile bytes in exported
-archives, compatibility with legacy export requests, and rejection of incomplete exports.
+repository. It checks descriptor and tile readback, server-side read-only
+checks, concurrent saves within one servlet, and export regressions.
+
+To test **Save original** in the packaged server viewer, build with JDK 11 and
+Ant, then run the browser smoke with Playwright and Chromium:
+
+```sh
+TOMCAT_CLASSPATH=/path/to/tomcat-embed-core.jar:/path/to/javax.annotation-api.jar \
+PLAYWRIGHT_DIR=/path/to/playwright-project CHROMIUM_BIN=/path/to/chromium \
+node tools/command-tests/original-save-smoke.mjs \
+  /path/to/NGCHM/WebContent/server.app /path/to/Example-NGCHMs/Sheet1.ngchm
+```
+
+The smoke test extracts a fresh fixture repository, uses the real servlets,
+and checks plugin restore and a covariate edit after reloading. No deployed map
+is used. The server's stored `read_only` value controls whether a map can be
+written; the viewer's flag is not authorization. The servlet service needs
+repository listing and directory write access for same-filesystem atomic file
+replacement. The new server loads both descriptors together and returns a
+revision. A stale original-save request is rejected so a config-only write
+cannot overwrite metadata from a more recent data edit. The write API is
+same-origin for browser clients. Older servers still load through the legacy
+descriptor reader; they cannot use the new original-save path. Unversioned
+legacy original writes are rejected by the upgraded servlet. Two-file saves
+stage both descriptors and attempt to restore data if the config replacement
+fails; the pair is not a crash-atomic transaction.
 
 ### Missing matrix tiles
 

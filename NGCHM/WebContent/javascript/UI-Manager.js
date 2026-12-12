@@ -49,7 +49,8 @@
   /***
    *  Functions related to saving Ng-Chms.
    */
-  let activeArchiveSave;
+  let activeSave;
+  let originalWritePending = false;
 
   function saveHeatMapToNgchm() {
     return saveHeatMapArchive(MMGR.getHeatMap());
@@ -62,8 +63,8 @@
       return;
     }
     const controller = new AbortController();
-    activeArchiveSave?.abort();
-    activeArchiveSave = controller;
+    activeSave?.abort();
+    activeSave = controller;
     const { signal } = controller;
     const { fromServer, signal: sourceLifetime } = source;
     sourceLifetime.addEventListener("abort", abortSave, { once: true });
@@ -120,7 +121,7 @@
       pluginCollection?.close();
       sourceLifetime.removeEventListener("abort", abortSave);
       UHM.closeOwnedMessageBox(abortSave);
-      if (activeArchiveSave === controller) activeArchiveSave = undefined;
+      if (activeSave === controller) activeSave = undefined;
     }
 
     function cancelSave() {
@@ -182,16 +183,12 @@
   }
 
   function autoSaveHeatMap(heatMap) {
-    let success = true;
     if (!srcInfo.embedded) {
       heatMap.setRowClassificationOrder();
       heatMap.setColClassificationOrder();
       switch (MMGR.getSource()) {
         case MMGR.API_SOURCE:
-          // FIXME: BMB. Verify this does what it's required to do.
-          // This appears to only be saving mapConfig.
-          // What about mapData?
-          success = MMGR.webSaveMapProperties(heatMap);
+          autoSaveServerConfig(heatMap);
           break;
         case MMGR.ZIP_SOURCE:
           zipSaveOutdated(heatMap);
@@ -203,11 +200,23 @@
           throw `UIMGR.autoSaveHeatMap: Unknown NG-CHM source ${MMGR.getSource()}`;
       }
     }
-    return success;
   }
 
-  function addSaveStateToMapConfig(heatMap) {
-    const mapConfig = heatMap.getMapConfig();
+  async function autoSaveServerConfig(heatMap) {
+    let saved;
+    if (!originalWritePending) {
+      originalWritePending = true;
+      try {
+        saved = await MMGR.autoSaveWebMapConfig(heatMap);
+      } finally {
+        originalWritePending = false;
+      }
+    }
+    // This write only saves startup config, never acknowledging user edits.
+    if (saved !== true && !heatMap.getUnAppliedChanges()) heatMap.setUnAppliedChanges(true);
+  }
+
+  function addSaveStateToMapConfig(heatMap, mapConfig = heatMap.getMapConfig()) {
     if (!mapConfig.hasOwnProperty("panel_configuration")) {
       mapConfig["panel_configuration"] = {};
     }
@@ -371,17 +380,123 @@
     }
   }
 
-  function saveHeatMapToServer() {
-    const heatMap = MMGR.getHeatMap();
-    UHM.initMessageBox();
-    const success = MMGR.webSaveMapProperties(heatMap);
-    if (success !== "false") {
-      heatMap.setUnAppliedChanges(false);
-    } else {
-      heatMap.setReadOnly();
-      UHM.saveHeatMapChanges();
+  async function saveHeatMapToServer(heatMap, source) {
+    if (!source || source.signal.aborted || MMGR.getHeatMap() !== heatMap || originalWritePending) return;
+    const controller = new AbortController();
+    activeSave?.abort();
+    activeSave = controller;
+    const { signal } = controller;
+    const abortSave = () => controller.abort();
+    const cancelSave = () => { abortSave(); UHM.closeOwnedMessageBox(abortSave); };
+    let collection;
+    let updatePluginDecision;
+    source.signal.addEventListener("abort", abortSave, { once: true });
+    try {
+      UHM.initMessageBox(abortSave);
+      UHM.setMessageBoxHeader("Saving original NG-CHM", cancelSave);
+      UHM.getMessageTextBox().textContent = "Collecting current plugin state…";
+      UHM.setMessageBoxButton("abortOriginalSave", { type: "text", text: "Abort", default: true }, cancelSave);
+      UHM.displayMessageBox();
+      collection = PIM.collectPluginData(heatMap, signal, source.signal, {
+        keepOpenAfterTimeout: true, onChange: () => updatePluginDecision?.(),
+      });
+      await collection.ready;
+      if (!canSubmit()) return;
+      if (collection.missingPlugins().length && !(await confirmPluginDecision())) return;
+      if (!canSubmit()) return;
+
+      const usedLastGood = collection.missingPlugins().length > 0;
+      collection.apply();
+      UHM.initMessageBox(abortSave);
+      UHM.setMessageBoxHeader("Saving original NG-CHM");
+      UHM.getMessageTextBox().textContent = "Waiting for the server. Closing this message will not cancel the submitted save.";
+      UHM.displayMessageBox();
+      const submitted = snapshot();
+      const version = heatMap.getVersion();
+      originalWritePending = true;
+      let saved;
+      try {
+        const pending = MMGR.webSaveMapProperties(heatMap, source, submitted, signal);
+        collection.close();
+        saved = await pending;
+      } finally {
+        originalWritePending = false;
+      }
+      // A dismissed dialog suppresses notifications, not acknowledgement. Never
+      // capture another map's live UI to decide whether the submitted map is clean.
+      const sameMap = !source.signal.aborted && MMGR.getHeatMap() === heatMap;
+      let matches = false;
+      if (saved === true && sameMap) {
+        const current = snapshot();
+        matches = heatMap.getVersion() === version &&
+          current.mapConfig === submitted.mapConfig && current.mapData === submitted.mapData;
+      }
+      if (matches && !usedLastGood) heatMap.setUnAppliedChanges(false);
+      else if (!heatMap.getUnAppliedChanges()) heatMap.setUnAppliedChanges(true);
+      if (!sameMap || signal.aborted) return;
+      UHM.closeOwnedMessageBox(abortSave);
+      if (saved === "conflict") {
+        saveHeatMapChanges();
+      } else if (saved === "timeout") {
+        saveHeatMapChanges("The server did not confirm the original save before the timeout. It may have saved the map. You can retry, reload, or save a copy.");
+      } else if (!saved) {
+        saveHeatMapChanges("The server did not confirm the original save. You can retry or save a copy.");
+      } else if (usedLastGood) {
+        UHM.systemMessage("Original NG-CHM saved", "Unconfirmed plugins were saved with their last good state where available.");
+      } else if (!matches) {
+        UHM.systemMessage("Original NG-CHM saved", "Newer changes remain unsaved.");
+      }
+    } finally {
+      updatePluginDecision = undefined;
+      collection?.close();
+      source.signal.removeEventListener("abort", abortSave);
+      UHM.closeOwnedMessageBox(abortSave);
+      if (activeSave === controller) activeSave = undefined;
     }
-    return success;
+
+    function snapshot() {
+      // Capturing pane and selection state must not replace the live configuration.
+      const config = heatMap.getMapConfig();
+      const mapConfig = addSaveStateToMapConfig(heatMap, {
+        ...config, panel_configuration: { ...config.panel_configuration },
+      });
+      return { mapConfig: JSON.stringify(mapConfig), mapData: JSON.stringify(heatMap.mapData) };
+    }
+
+    function canSubmit() {
+      return !signal.aborted && !originalWritePending && MMGR.getOriginalSaveSource(heatMap)?.signal === source.signal;
+    }
+
+    function confirmPluginDecision() {
+      return new Promise(resolve => {
+        let shownMissing;
+        const decline = () => resolve(false);
+        UHM.initMessageBox(abortSave);
+        UHM.setMessageBoxHeader("Confirm original NG-CHM save", cancelSave);
+        const text = UHM.getMessageTextBox();
+        updatePluginDecision = () => {
+          shownMissing = new Set(collection.missingPlugins());
+          const names = [...shownMissing].map(instance => instance.plugin.name);
+          text.textContent = names.length
+            ? `Still waiting for: ${names.join(", ")}. Choose Save original to use the last good state for these plugins where available, or Abort.`
+            : "All plugins have now returned their current state. Choose Save original to continue, or Abort.";
+        };
+        updatePluginDecision();
+        signal.addEventListener("abort", decline, { once: true });
+        UHM.setMessageBoxButton("abortOriginalSave", { type: "text", text: "Abort", default: true }, cancelSave);
+        UHM.setMessageBoxButton("confirmOriginalSave", { type: "text", text: "Save original" }, () => {
+          if (signal.aborted) return;
+          if (collection.missingPlugins().some(instance => !shownMissing.has(instance))) {
+            updatePluginDecision();
+            return;
+          }
+          updatePluginDecision = undefined;
+          signal.removeEventListener("abort", decline);
+          resolve(true);
+        });
+        UHM.displayMessageBox();
+      });
+    }
   }
   // End of map save functions.
 
@@ -1363,7 +1478,7 @@
    * to save heat map changes.
    **********************************************************************************/
   function saveHeatMapChanges(saveError) {
-    activeArchiveSave?.abort();
+    activeSave?.abort();
     const heatMap = MMGR.getHeatMap();
     UHM.closeMenu();
     const msgBox = UHM.initMessageBox();
@@ -1377,6 +1492,7 @@
       return;
     }
     // Find a reason, if any, we can't save to the server.
+    const originalSource = MMGR.getOriginalSaveSource(heatMap);
     const whyNot = checkSavingPermitted();
 
     // Set the message box text depending on whether saving is permitted.
@@ -1396,7 +1512,7 @@
       UHM.setMessageBoxButton(
         "saveOriginal",
         { type: "text", text: "Save original" },
-        saveHeatMapToServer
+        () => saveHeatMapToServer(heatMap, originalSource)
       );
     }
     addCancelSaveButton();
@@ -1406,20 +1522,19 @@
     // Helper function.
     // Return null iff saving permitted, otherwise reason.
     function checkSavingPermitted() {
-      if (!MMGR.hasUnsavedChanges()) {
-        return "there are no changes at this time";
-      }
       // FIXME: BMB.  Improve Galaxy detection.
       if (typeof NgChm.galaxy !== "undefined") {
         return "changes cannot be saved in the Galaxy history";
       }
-      if (MMGR.hasReadOnlyChanges()) {
-        return "at least one NG-CHM with changes is marked READ-ONLY";
+      if (heatMap.isReadOnly()) {
+        return "this NG-CHM is marked READ-ONLY";
       }
       // Final check. Does the fileSource permit saving?
       switch (MMGR.getSource()) {
         case MMGR.API_SOURCE:
-          return null;
+          if (originalWritePending) return "another original save is awaiting the server";
+          if (MMGR.originalSaveNeedsReload(heatMap)) return "the original changed on the server. Reload before saving to the original";
+          return originalSource ? null : "the original is not available for writing";
         case MMGR.WEB_SOURCE:
           return "the NG-CHM server is read only";
         case MMGR.ZIP_SOURCE:

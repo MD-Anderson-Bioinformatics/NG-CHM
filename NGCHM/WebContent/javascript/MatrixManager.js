@@ -98,7 +98,7 @@
   // API_SOURCE:
   // - The baseURL is srcInfo.options.api, which may be absolute or relative to document.location.origin.
   // - Tile URLs look like "${baseURL}/GetTile?map=" + mapId + "&datalayer=" + job.layer + "&level=" + job.level + "&tile=" + job.tileName
-  // - JSON URLS look like "${baseURL}/GetDescriptor?map=" + mapId + "&type=" + name
+  // - GetDescriptors returns both descriptors and a revision; GetDescriptor is the legacy read fallback.
   // - API servers can also be used to lookup NG-CHMs by name
   // WEB_SOURCE:
   // - spec can be a comma-separated list of mapIds
@@ -126,6 +126,7 @@
     wS += `var active = 0;`; // Number of tile requests in flight
     wS += `const pending = [];`; // Additional tile requests
     wS += `const baseURL = "${this.baseURL}";`; // Base URL to prepend to requests.
+    wS += `const apiSource = ${fileSrc === MMGR.API_SOURCE};`;
     if (fileSrc == MMGR.API_SOURCE) {
       wS += `const nameLookupURL = "${this.baseURL}/GetMapByName/";`;
     }
@@ -176,7 +177,7 @@
     // Body of function depends on the fileSrc of the NG-CHM.
     wS += "function jsonFileURL(name, mapId){return baseURL+";
     if (fileSrc === MMGR.API_SOURCE) {
-      wS += '"GetDescriptor?map=" + mapId + "&type=" + name';
+      wS += '"GetDescriptor?map=" + encodeURIComponent(mapId) + "&type=" + name';
     } else {
       wS += 'mapId+"/"+name+".json"';
     }
@@ -208,7 +209,7 @@
       if (e.data.op === "loadTile") {
         loadTile(e.data.job);
       } else if (e.data.op === "loadMapById") {
-        getConfigAndData(e.data.mapId, "");
+        getConfigAndData(e.data.mapId, e.data.mapId);
       } else if (e.data.op === "loadMapByName") {
         getMapId(e.data.mapName);
       } else {
@@ -218,13 +219,49 @@
     wS += handleMessage.toString();
 
     // This function will be stringified and sent to the web loader.
-    function getConfigAndData(mapId, mapName) {
+    async function getConfigAndData(mapId, mapName) {
+      if (apiSource && await loadDescriptorSnapshot(mapId, mapName)) return;
       // Retrieve all map configuration data.
       loadJson("mapConfig", mapId, mapName);
       // Retrieve all map supporting data (e.g. labels, dendros) from JSON.
       loadJson("mapData", mapId, mapName);
     }
     wS += getConfigAndData.toString();
+
+    // Return false only for servers without the aggregate endpoint.
+    async function loadDescriptorSnapshot(mapId, mapName) {
+      try {
+        const response = await fetch(baseURL + "GetDescriptors?map=" + encodeURIComponent(mapId), { cache: "no-store" });
+        if ([404, 405, 501].includes(response.status)) return false;
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const text = await response.text();
+        let snapshot;
+        try {
+          snapshot = JSON.parse(text);
+        } catch (error) {
+          // Some legacy servers route unrecognized URLs to a non-JSON success page.
+          if (!/[/+]json(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "")) return false;
+          throw error;
+        }
+
+        function parseDescriptor(raw) {
+          if (typeof raw !== "string") throw new Error("Missing descriptor text");
+          const json = JSON.parse(raw);
+          if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("Expected a JSON object");
+          return json;
+        }
+        const mapConfig = parseDescriptor(snapshot.mapConfig);
+        const mapData = parseDescriptor(snapshot.mapData);
+        // Validate both before sending either, and associate the revision before the map can become ready.
+        postMessage({ op: "jsonLoaded", mapName, mapId, name: "mapConfig", json: mapConfig, revision: snapshot.revision });
+        postMessage({ op: "jsonLoaded", mapName, mapId, name: "mapData", json: mapData });
+      } catch (error) {
+        if (debug) console.warn("Failed to load descriptor snapshot", error);
+        postMessage({ op: "jsonLoadFailed", name: "GetDescriptors", mapName, mapId });
+      }
+      return true;
+    }
+    wS += loadDescriptorSnapshot.toString();
 
     // If the map was specified by name, send the code to find the
     // map's id by name.  Otherwise just get the map's config
@@ -342,6 +379,10 @@
     }
   };
 
+  const serverBaseline = new WeakMap();
+  function isDescriptorRevision(value) {
+    return typeof value === "string" && value.length === 64 && /^[a-f0-9]{64}$/.test(value);
+  }
   WebLoader.prototype.getHeatMap = function getHeatMap (msgData) {
     let map;
     if (this.heatMapCache.has(msgData.mapId)) {
@@ -351,7 +392,14 @@
         msgData.mapName,  // Speculative.
         this.updateCallbacks,
         this.getTileLoaderGetter(msgData.mapId),
-        () => this.noteInitialized(),
+        () => {
+          // Compatibility upgrades happen before readiness; they do not count
+          // as user data edits for purposes of a config-only original save.
+          if (this.fileSrc === MMGR.API_SOURCE && isDescriptorRevision(msgData.revision)) {
+            serverBaseline.set(map, { revision: msgData.revision, mapData: JSON.stringify(map.mapData) });
+          }
+          this.noteInitialized();
+        },
       );
       // Save loadSpec details in case we can and want to save it later.
       map.loadSpec = { mapId: msgData.mapId, mapName: msgData.mapName };
@@ -644,29 +692,69 @@
     }
   }
 
-  MMGR.webSaveMapProperties = webSaveMapProperties;
-  function webSaveMapProperties(heatMap) {
-    const jsonData = JSON.stringify(heatMap.getMapConfig());
-    var success = "false";
-    var name = MMGR.getApi() + "SaveMapProperties?map=" + heatMap.mapName;
-    var req = new XMLHttpRequest();
-    req.open("POST", name, false);
-    req.setRequestHeader("Content-Type", "application/json");
-    req.onreadystatechange = function () {
-      if (req.readyState == req.DONE) {
-        if (req.status != 200) {
-          console.log(
-            "Failed in call to save properties from server: " + req.status,
-          );
-          success = "false";
-        } else {
-          success = req.response;
-        }
+  MMGR.getOriginalSaveSource = function (map) {
+    const source = MMGR.getArchiveSource(map);
+    if (!source?.fromServer || map !== MMGR.getHeatMap() || map.isReadOnly() ||
+        map.getMapInformation().read_only !== "N" || !serverBaseline.has(map) || MMGR.originalSaveNeedsReload(map)) return null;
+    return { ...source, baseURL: loadedBy.baseURL, mapId: map.loadSpec.mapId };
+  };
+
+  MMGR.originalSaveNeedsReload = (map) => serverBaseline.get(map)?.stale === true;
+
+  MMGR.webSaveMapProperties = async function (map, source, submitted, signal) {
+    const current = MMGR.getOriginalSaveSource(map);
+    if (signal.aborted || current?.signal !== source.signal || current?.mapId !== source.mapId ||
+        current?.baseURL !== source.baseURL) return false;
+    const baseline = serverBaseline.get(map);
+    const descriptors = { mapConfig: submitted.mapConfig };
+    if (baseline.mapData !== submitted.mapData) descriptors.mapData = submitted.mapData;
+    return writeServerDescriptors(source, baseline, descriptors);
+  };
+
+  async function writeServerDescriptors(source, baseline, descriptors) {
+    // UI cancellation is only meaningful before submission. Bound the HTTP request
+    // independently, through acknowledgement body consumption.
+    const transport = new AbortController();
+    const deadline = setTimeout(() => transport.abort(), 30000);
+    try {
+      const response = await fetch(source.baseURL + "SaveMapDescriptors?map=" + encodeURIComponent(source.mapId), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...descriptors, revision: baseline.revision }), signal: transport.signal,
+      });
+      if (response.status === 409) {
+        baseline.stale = true;
+        return "conflict";
       }
-    };
-    req.send(jsonData);
-    return success;
+      if (response.status !== 200) return false;
+      const revision = response.headers.get("X-NGCHM-Revision");
+      if (!isDescriptorRevision(revision) || (await response.text()) !== "true") return false;
+      // Only an exact acknowledgement advances the baseline. An unacknowledged
+      // write may have succeeded; in that case the old revision cannot overwrite it.
+      baseline.revision = revision;
+      if (descriptors.mapData !== undefined) baseline.mapData = descriptors.mapData;
+      return true;
+    } catch (error) {
+      if (transport.signal.aborted) return "timeout";
+      console.error("Failed to save original NG-CHM", error);
+      return false;
+    } finally {
+      clearTimeout(deadline);
+    }
   }
+
+  // Startup compatibility saves only config; they never capture or acknowledge UI/plugin state.
+  MMGR.autoSaveWebMapConfig = async function (map) {
+    try {
+      const source = MMGR.getOriginalSaveSource(map);
+      if (!source) return false;
+      const baseline = serverBaseline.get(map);
+      if (baseline.mapData !== JSON.stringify(map.mapData)) return false;
+      return await writeServerDescriptors(source, baseline, { mapConfig: JSON.stringify(map.getMapConfig()) });
+    } catch (error) {
+      console.error("Failed to save map properties on the server", error);
+      return false;
+    }
+  };
 
   MMGR.zipMapProperties = zipMapProperties;
   async function zipMapProperties(heatMap, mapConfig, { signal, confirmIncomplete } = {}) {

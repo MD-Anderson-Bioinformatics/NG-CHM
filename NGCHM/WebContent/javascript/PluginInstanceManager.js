@@ -141,7 +141,7 @@
   }
 
   // Confirmed replies stay separate from the live config until the user proceeds.
-  PIM.collectPluginData = function (heatMap, signal, sourceLifetime) {
+  PIM.collectPluginData = function (heatMap, signal, sourceLifetime, { keepOpenAfterTimeout = false, onChange } = {}) {
     const requestId = String(++lastSaveRequest);
     const participants = new Map();
     const liveUpdates = new Map();
@@ -195,6 +195,7 @@
         participants.delete(nonce);
         liveUpdates.delete(nonce);
         finishIfComplete();
+        onChange?.();
       },
       rememberLiveUpdate(instance, paneId, data) {
         liveUpdates.set(instance.nonce, { instance, paneId, data });
@@ -209,6 +210,7 @@
         const earlierUpdate = liveUpdates.get(instance.nonce);
         if (earlierUpdate) earlierUpdate.supersededBy = reply;
         finishIfComplete();
+        onChange?.();
       },
       missingPlugins() {
         return Object.values(instances).filter(instance => {
@@ -234,7 +236,7 @@
     activeSaveRequest = request;
     signal.addEventListener("abort", close, { once: true });
     if (participants.size) {
-      timer = setTimeout(finish, 3000);
+      timer = setTimeout(keepOpenAfterTimeout ? resolveReady : finish, 3000);
       for (const nonce of participants.keys()) {
         PIM.sendMessageToPlugin({ nonce, op: "requestForPluginData", requestId });
       }
