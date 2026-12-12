@@ -121,6 +121,27 @@ test('heatmap label queries normalize both axes and return only the requested ma
   assert.deepEqual(result(EXEC, heatmap('get-label-types', { axis: 'column' })), ['sample']);
 });
 
+test('heatmap get-labels reports a missing axis with the same usage as help', () => {
+  const { NgChm: { EXEC, MMGR }, runDialog } = loadCommands();
+  MMGR.getHeatMap = MMGR.getHeatMapByName = () => assert.fail('argument validation must not look up a map');
+  const usage = runDialog('heatmap get-labels --help').lines.find(line => line.startsWith('Usage:'));
+  assert.equal(usage, 'Usage: heatmap get-labels [--map name] axis');
+  for (const input of ['heatmap get-labels', ['heatmap', 'get-labels'], heatmap('get-labels'),
+    request('heatmap', { tokens: ['get-labels', '--map', 'Second Map'] })]) {
+    for (const parseOnly of [false, true]) {
+      const lines = [];
+      const output = { write: line => lines.push(line), error: line => lines.push(line), indent() {}, unindent() {} };
+      const reply = EXEC.execCommand(input, { output, parseOnly });
+      assert.equal(reply.status, 'error');
+      assert.deepEqual(plain(reply.error), { code: 'INVALID_ARGUMENTS', message: 'Missing axis.' });
+      assert.deepEqual(lines, parseOnly ? [] : ['Missing axis.', usage]);
+    }
+  }
+  const dialog = runDialog('heatmap get-labels');
+  assert.deepEqual(dialog.errors, ['Missing axis.']);
+  assert.deepEqual(dialog.lines, ['Missing axis.', usage]);
+});
+
 test('heatmap reports unavailable maps only at execution time', () => {
   const { NgChm: { EXEC, MMGR }, runDialog } = loadCommands();
   assert.equal(EXEC.execCommand('heatmap info --map Missing').error?.code, 'MAP_NOT_FOUND');

@@ -56,6 +56,17 @@ subcommand, but does not run command-specific legacy middleware. Named input
 validation for those commands moves over with each family. There is no pending
 status, asynchronous callback, or completion protocol in this stage.
 
+For linkouts that need the envelope, `linkouts.execCommand2(input, options)`
+is an alias for `NgChm.EXEC.execCommand(input, options)`. For example:
+
+```js
+const reply = linkouts.execCommand2(['heatmap', 'get-labels', 'row']);
+if (reply.status === 'success') console.log(reply.result);
+```
+
+`linkouts.showLinkoutOutput` still controls result printing for
+`linkouts.execCommand` only. The alias uses the engine's output options as-is.
+
 ## Stage 4: Heatmap and redraw routes
 
 `map-routes.test.mjs` covers the `heatmap` and `redraw` routes. Commands that
@@ -80,14 +91,22 @@ named arguments. The full `*metadata` catalog is not published at this stage.
 
 ## Stage 5: Search routes
 
-`search-routes.test.mjs` tests search dispatch and reads back selections using
-the real `SearchState` module. The viewer smoke test exercises the actual
-search UI and matching routines. Both `--row` and `--column` can be supplied:
+`search-routes.test.mjs` tests search dispatch, label matching, and selection
+readback using the real `SearchManager` and `SearchState` modules. The
+`label-search-smoke.mjs` Chromium test exercises the command with both Labels
+and a covariate selected in the toolbar. Both `--row` and `--column` can be supplied:
 that, like supplying neither, searches both axes. Searching one axis leaves
 the other axis's selection alone. Structured callers use the boolean
 `rowAxis`, `columnAxis`, and `regex` arguments.
 
+`search labels` matches the entire visible label, ignoring case. Spaces and
+punctuation within the argument are literal. To match by pattern, use
+`--regex` with one expression (use `|` for alternatives). An invalid pattern
+returns `INVALID_SEARCH` in both `parseOnly` and execution without replacing
+the selection. Toolbar searches still accept their original multi-term syntax.
+
 ```js
+NgChm.EXEC.execCommand('search labels --row "Tumor sample"');
 NgChm.EXEC.execCommand({ command: 'search', arguments: { subCommand: 'select', axis: 'r', indices: ['0', 2] } });
 NgChm.EXEC.execCommand('search get-selected row');
 ```

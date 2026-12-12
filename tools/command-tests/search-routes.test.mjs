@@ -8,39 +8,39 @@ const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringi
 const request = (subCommand, args = {}) => ({ command: 'search', arguments: { subCommand, ...args } });
 const searchManager = new Script(readFileSync(new URL('../../NGCHM/WebContent/javascript/SearchManager.js', import.meta.url), 'utf8'), { filename: 'SearchManager.js' });
 
-function fixture({ realSearch = false } = {}) {
+function fixture() {
   const viewer = loadCommands();
-  const { EXEC, MMGR, SRCH, SRCHSTATE } = viewer.NgChm;
+  const { EXEC, MMGR, SRCH, SRCHSTATE, SUM, UTIL, PIM } = viewer.NgChm;
   const map = MMGR.getHeatMap();
-  const labels = { row: ['match r0', 'skip r1', 'match r2'], column: ['skip c0', 'match c1', 'skip c2'] };
+  const labels = { row: ['match', 'match suffix', 'MATCH'], column: ['skip c0', 'match', 'skip c2'] };
+  map.actualLabels = axis => labels[axis.toLowerCase()];
   map.getAxisLabels = axis => ({ labels: labels[axis.toLowerCase()] });
   map.getNumAxisElements = axis => labels[axis.toLowerCase()].length;
+  map.getAxisCovariateOrder = () => [];
+  map.getSearchOptions = () => [];
   let redraws = 0;
-  if (realSearch) {
-    // SearchManager only needs element placeholders at startup.
-    searchManager.runInNewContext({ NgChm: viewer.NgChm, document: { getElementById: () => ({}) } });
-  } else {
-    SRCH.setAxisSearchResultsVec = SRCHSTATE.setAxisSearchResultsVec;
-    SRCH.searchForLabel = (string, { axis, regex }) => {
-      for (const key of ['Row', 'Column']) {
-        if (axis !== key && axis !== 'Both') continue;
-        SRCHSTATE.clearAllAxisSearchItems(key);
-        const values = labels[key.toLowerCase()];
-        const matches = values.flatMap((label, i) => (regex ? new RegExp(string).test(label) : label.includes(string)) ? [i + 1] : []);
-        SRCHSTATE.setAxisSearchResultsVec(key, matches);
-      }
-    };
-  }
-  // Exercise real selection storage without rendering.
+  const notifications = [];
+  const elements = new Map();
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { style: {}, options: [{}], selectedIndex: 0, value: 'Both' });
+    return elements.get(id);
+  } };
+  searchManager.runInNewContext({ NgChm: viewer.NgChm, document });
+  // Exercise the real matcher and selection storage without rendering.
+  UTIL.closeCheckBoxDropdown = () => {};
+  SUM.clearSelectionMarks = SUM.redrawSelectionMarks = SUM.drawTopItems = () => {};
+  PIM.postSelectionToPlugins = (axis, type) => notifications.push([axis, type]);
+  SRCH.showSearchResults = () => {};
   SRCH.clearSearchItems = axis => SRCHSTATE.clearAllAxisSearchItems(axis);
   SRCH.redrawSearchResults = () => redraws++;
+  SRCH.configSearchInterface(map);
   const selection = () => ['Row', 'Column'].map(axis => Array.from(SRCHSTATE.getAxisSearchResults(axis)));
   const run = (input, options) => {
     const response = EXEC.execCommand(input, options);
     assert.equal(response.status, options?.parseOnly ? 'parsed' : 'success', JSON.stringify(response));
     return response;
   };
-  return { ...viewer, EXEC, run, selection, redraws: () => redraws };
+  return { ...viewer, EXEC, run, selection, labels, notifications, redraws: () => redraws };
 }
 
 test('label search selects only the requested axes for each input form', () => {
@@ -63,10 +63,26 @@ test('label search selects only the requested axes for each input form', () => {
 });
 
 test('single-axis label search preserves an existing selection on the other axis', () => {
-  const { run, selection } = fixture();
+  const { run, selection, notifications } = fixture();
   run('search select column 0');
-  run('search labels --row match');
+  run('search labels --map "Second Map" --row match');
   assert.deepEqual(selection(), [[1, 3], [1]]);
+  assert.deepEqual(notifications, [['column', 'standardClick'], ['row', 'standardClick']]);
+});
+
+test('label search uses one regex and invalid regex preserves selection during parse and execution', () => {
+  const { EXEC, run, labels, selection, redraws, notifications } = fixture();
+  labels.row = ['Tumor sample', 'Tumor sample 2', 'sample', 'unrelated'];
+  run('search select column 1');
+  run(request('labels', { rowAxis: true, regex: true, string: String.raw`^tumor sample \d$|^sample$` }));
+  assert.deepEqual(selection(), [[2, 3], [2]]);
+  const before = { selection: selection(), redraws: redraws(), notifications: notifications.slice() };
+  for (const parseOnly of [true, false]) {
+    const response = EXEC.execCommand('search labels --row --regex "["', { parseOnly });
+    assert.equal(response.status, 'error');
+    assert.equal(response.error?.code, 'INVALID_SEARCH');
+    assert.deepEqual({ selection: selection(), redraws: redraws(), notifications }, before);
+  }
 });
 
 test('select normalizes decimal indices before converting to viewer indices', () => {
@@ -156,7 +172,7 @@ for (const [leaf, positionals, fields] of [
     ['structured', request(leaf, { ...fields, string: '' })],
   ]) {
     test(`search ${leaf} rejects an empty query (${form})`, () => {
-      const { EXEC, NgChm: { MMGR }, run, selection, redraws } = fixture({ realSearch: true });
+      const { EXEC, NgChm: { MMGR }, run, selection, redraws } = fixture();
       const map = MMGR.getHeatMap();
       map.getAxisCovariateConfig = axis => axis === 'row' ? { Group: { color_map: { type: 'discrete' } } } : {};
       map.getAxisCovariateData = () => ({ Group: { values: ['A', '', 'B'] } });
@@ -189,7 +205,9 @@ test('search help and metadata describe only real flags, results, and effects', 
   assert.deepEqual(getSelected.result, { type: 'array', items: { type: 'integer', minimum: 0 } });
   assert.equal(getSelected.sideEffects.readOnly, true);
   assert.equal(routes.find(route => route.subCommand === 'select').result, null);
-  assert.equal(routes.find(route => route.subCommand === 'labels').sideEffects.changesViewerState, true);
+  const labelsRoute = routes.find(route => route.subCommand === 'labels');
+  assert.equal(labelsRoute.sideEffects.changesViewerState, true);
+  assert.ok(labelsRoute.errors.includes('INVALID_SEARCH'));
   for (const input of [
     'search labels --wat match', 'search labels --row --row match',
     request('labels', { rowAxis: 1, string: 'match' }), 'search get-selected both',

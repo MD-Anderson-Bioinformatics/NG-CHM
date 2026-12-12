@@ -9,9 +9,10 @@
   const PARSER = NgChm.importNS("NgChm.Parser");
 
   class CommandError extends Error {
-    constructor(code, message) {
+    constructor(code, message, { showUsage = false } = {}) {
       super(message);
       this.code = code;
+      this.showUsage = showUsage;
     }
   }
   EXEC.CommandError = CommandError;
@@ -98,8 +99,11 @@
       }
       if (entry.routes && tokens && command !== "help") {
         const grouped = !entry.routes.has("");
-        const subCommand = grouped && tokens[0] !== "--help" ? tokens[0] : "";
-        if (requestsRouteHelp(tokens, entry.routes.get(subCommand), subCommand ? 1 : 0, grouped)) {
+        const groupHelp = grouped && tokens[0] === "--help";
+        const subCommand = grouped && !groupHelp ? tokens[0] : "";
+        // An explicitly empty or malformed selector is not a group-help request.
+        if ((!grouped || groupHelp || isSelector(subCommand)) &&
+            requestsRouteHelp(tokens, entry.routes.get(subCommand), subCommand ? 1 : 0, grouped)) {
           tokens = subCommand ? [command, subCommand] : [command];
           command = "help";
           entry = UTIL.getCommand(command);
@@ -128,6 +132,9 @@
     } catch (error) {
       const failure = commandFailure(error);
       sink.error(failure.message, failure.code);
+      if (!parseOnly && output && error instanceof CommandError && error.usage) {
+        sink.write(`Usage: ${error.usage}`);
+      }
       if (!parseOnly && output && failure.code === "UNKNOWN_COMMAND") writeKnownCommands(sink);
     } finally {
       if (sink.close() && !response.error) {
@@ -179,7 +186,12 @@
     let args = tokens ? requireArguments(callSynchronous(route.parse, tokens)) : inputArgs;
     if (!tokens && grouped) delete args.subCommand;
     if (route.parse === noArguments && route.middleware.length === 0) noArguments(Object.keys(args));
-    for (const validate of route.middleware) args = requireArguments(callSynchronous(validate, args));
+    try {
+      for (const validate of route.middleware) args = requireArguments(callSynchronous(validate, args));
+    } catch (error) {
+      if (error instanceof CommandError && error.showUsage) error.usage = routeUsage(command, route);
+      throw error;
+    }
     return { route, subCommand: route.subCommand, args };
   }
 

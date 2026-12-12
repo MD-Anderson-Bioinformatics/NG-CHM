@@ -27,6 +27,24 @@ test('linkouts.execCommand returns raw labels for token-array input', () => {
   assert.deepEqual(messages, { logs: [], errors: [] });
 });
 
+test('linkouts.execCommand2 is the structured engine alias without changing the raw adapter', () => {
+  const { NgChm, linkouts, messages } = loadCommands();
+  assert.equal(linkouts.execCommand2, NgChm.EXEC.execCommand);
+
+  const response = linkouts.execCommand2(tokens);
+  assert.equal(response.status, 'success');
+  assert.deepEqual(Array.from(response.result), columnLabels);
+  assert.equal(response.input.inputJSON.arguments.subCommand, 'get-labels');
+  const preview = linkouts.execCommand2(tokens, { parseOnly: true });
+  assert.equal(preview.status, 'parsed');
+  assert.equal(preview.result, undefined);
+  const failure = linkouts.execCommand2(['not-a-command']);
+  assert.equal(failure.status, 'error');
+  assert.equal(failure.error.code, 'UNKNOWN_COMMAND');
+  assert.deepEqual(Array.from(linkouts.execCommand(tokens)), columnLabels);
+  assert.deepEqual(messages, { logs: [], errors: [] });
+});
+
 test('linkouts.execCommand can print the result without changing its return value', () => {
   const { linkouts, messages } = loadCommands();
   linkouts.showLinkoutOutput(true);

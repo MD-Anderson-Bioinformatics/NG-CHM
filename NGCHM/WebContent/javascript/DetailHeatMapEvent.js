@@ -446,13 +446,14 @@
       // Clicked on the blank area in the top left corner.
     }
     // Helper functions.
-    // Return a color box div with the specified background color.
+    // Build the swatch without parsing archive-supplied colors as HTML.
     function genColorBox (color) {
-      const colorBox =
-        `<div class='input-color'>
-           <div class='color-box' style='background-color: ${color};'></div>
-         </div>`;
-      return colorBox;
+      const swatch = UTIL.newElement("DIV.color-box");
+      // The browser validates the value of this single CSS property.
+      if (typeof color === "string" && color) {
+        swatch.style.backgroundColor = color;
+      }
+      return UTIL.newElement("DIV.input-color", {}, swatch);
     }
     // Return a string with the number of items, and its percentage of total.
     function countPctStr (num, total) {

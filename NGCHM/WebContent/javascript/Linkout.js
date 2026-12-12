@@ -167,6 +167,8 @@ var linkoutsVersion = "undefined";
   linkouts.execCommand = function (args) {
     return EXEC.runCommand (args, UTIL.consoleOutput, showLinkoutOutput);
   };
+  // Structured command response and options, without the legacy console adapter.
+  linkouts.execCommand2 = EXEC.execCommand;
 
   linkouts.addSearchOption = function addSearchOption (searchOption) {
     MMGR.getHeatMap().addSearchOption (searchOption);

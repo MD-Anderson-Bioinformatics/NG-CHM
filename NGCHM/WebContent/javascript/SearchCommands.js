@@ -50,13 +50,27 @@
 
   searchRoute({
     subCommand: "labels",
-    description: "Search labels in the active viewer. With neither or both axis flags, search both axes; --map does not change the search target.",
-    parameters: [row, column, flag("regex", "--regex", "Pass the search text to the viewer as a regular expression."), query],
+    description: "Search visible labels in the active viewer, matching whole labels case-insensitively by default. With neither or both axis flags, search both axes; --map does not change the search target.",
+    parameters: [row, column, flag("regex", "--regex", "Interpret the entire search text as one case-insensitive regular expression."), query],
     result: null,
     sideEffects: { ...changesSelection, emitsEvents: ["makeHiLite"] },
+    errors: ["INVALID_SEARCH"],
+    normalize(args) {
+      if (args.regex) {
+        try {
+          new RegExp(args.string, "i");
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw new EXEC.CommandError("INVALID_SEARCH", "Invalid label search regular expression.");
+        }
+      }
+      return args;
+    },
     execute(_map, { rowAxis = false, columnAxis = false, regex = false, string }) {
       const axis = rowAxis === columnAxis ? "Both" : rowAxis ? "Row" : "Column";
-      SRCH.searchForLabel(string, { axis, regex });
+      const pattern = regex ? new RegExp(string, "i") : null;
+      const literal = regex ? null : string.toUpperCase();
+      SRCH.searchLabels(axis, label => pattern ? pattern.test(label) : label.toUpperCase() === literal);
       SRCH.redrawSearchResults();
     },
   });

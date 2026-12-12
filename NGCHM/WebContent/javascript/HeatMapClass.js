@@ -743,16 +743,17 @@
       return sum < zero ? -mean : mean;
     }
 
-    HeatMap.prototype.summarizeCovariate = function (axis, covariateName, dataType) {
-      const { values, svalues } = this.getAxisCovariateData(axis)[covariateName];
-      if (!svalues) return;
+    HeatMap.prototype.computeCovariateSummary = function (axis, values, dataType) {
       // Align with the summary tiles: bin i starts at i * interval in the
       // zero-based detail array, and the last bin can be short. Older archive
       // aggregates may differ because the generator flushed at index 0, then
       // at each interval, rather than at the end of each tile-aligned window.
       const level = MAPREP.SUMMARY_LEVEL;
       const interval = Number(MAPREP.isRow(axis) ? this.getRowSummaryRatio(level) : this.getColSummaryRatio(level));
-      svalues.length = Math.ceil(values.length / interval);
+      if (!Number.isSafeInteger(interval) || interval < 1) {
+        throw new Error(`Invalid ${axis} summary interval.`);
+      }
+      const svalues = new Array(Math.ceil(values.length / interval));
       for (let ii = 0; ii < svalues.length; ii++) {
         const start = ii * interval;
         const end = Math.min(start + interval, values.length);
@@ -797,6 +798,7 @@
           svalues[ii] = cuts === end - start ? "!CUT!" : "NA";
         }
       }
+      return svalues;
     };
 
     HeatMap.prototype.getAxisCovariateOrder = function (axis) {

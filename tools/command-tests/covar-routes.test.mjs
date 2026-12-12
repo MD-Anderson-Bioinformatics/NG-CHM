@@ -16,7 +16,6 @@ function fixture() {
     const data = { row: { 'Group Name': { values: ['A', 'B', 'A'] }, Score: { values: [1, '3', 'NA'] } }, column: { Score: { values: [9, 10] } } };
     const configs = { row: { 'Group Name': cfg(discrete), Score: cfg(continuous) }, column: { Score: cfg(structuredClone(continuous)) } };
     const order = { row: ['Group Name', 'Score'], column: ['Score'] };
-    const summaries = [];
     let version = 0;
     function cfg(color_map) { return { color_map, bar_type: 'color_plot', height: 10, show: 'Y' }; }
     map.getAxisCovariateOrder = axis => order[axis];
@@ -26,14 +25,13 @@ function fixture() {
     map.getAxisLabels = axis => ({ labels: (axis.toLowerCase() === 'row' ? ['L1', 'L2', 'L3'] : ['C1', 'C2']) });
     map.setAxisCovariateOrder = (axis, names) => { order[axis] = names.slice(); version++; };
     map.setUnAppliedChanges = changed => { if (changed) version++; };
-    map.summarizeCovariate = (...args) => summaries.push(args);
     map.addCovariate = (axis, name, type) => {
       order[axis].push(name);
       configs[axis][name] = cfg({ type, thresholds: [], colors: [], missing: '#aa0000' });
       data[axis][name] = { values: Array(axis === 'row' ? 3 : 2).fill('NA') };
     };
-    return { map, data, configs, order, summaries, version: () => version,
-      snapshot: () => structuredClone({ data, configs, order, summaries, version }) };
+    return { map, data, configs, order, version: () => version,
+      snapshot: () => structuredClone({ data, configs, order, version }) };
   }
   const main = initialize(MMGR.getHeatMap(), 'Current');
   const other = initialize(MMGR.getAllHeatMaps()[1], 'Second');
@@ -233,7 +231,7 @@ test('covar arithmetic validates selectors and values before editing selected or
   assert.deepEqual(main.data.row.Score.values, [3, 15, 'NA']);
   run(request('set', { ...group, value: 'A' }));
   assert.deepEqual(main.data.row['Group Name'].values, ['A', 'A', 'A']);
-  assert.deepEqual(plain(main.summaries), [['row', 'Score', 'continuous'], ['row', 'Score', 'continuous'], ['row', 'Group Name', 'discrete']]);
+
   const after = main.snapshot();
   reject(request('scale', { ...score, all: true, value: Number.MAX_VALUE }), 'INVALID_VALUE');
   assert.deepEqual(main.snapshot(), after);
@@ -249,7 +247,6 @@ for (const [operation, operand, editedNumbers] of [
     main.data.row.Score.values = [1, '3', ...missing];
     const expected = main.snapshot();
     expected.data.row.Score.values = [...editedNumbers, ...missing];
-    expected.summaries.push(['row', 'Score', 'continuous']);
     expected.version++;
 
     const response = run(request(operation, { ...score, all: true, value: operand }));
@@ -303,8 +300,8 @@ test('covar help and result contracts are available with no maps', () => {
 function summaryFixture(rowSummaryRatio, colSummaryRatio) {
   const env = fixture();
   const { NgChm: { HEAT }, main } = env;
-  const { summarizeCovariate, getRowSummaryRatio, getColSummaryRatio } = HEAT.HeatMap.prototype;
-  Object.assign(main.map, { summarizeCovariate, getRowSummaryRatio, getColSummaryRatio });
+  const { computeCovariateSummary, getRowSummaryRatio, getColSummaryRatio } = HEAT.HeatMap.prototype;
+  Object.assign(main.map, { computeCovariateSummary, getRowSummaryRatio, getColSummaryRatio });
   main.map.datalevels = { s: { rowSummaryRatio, colSummaryRatio } };
   return env;
 }
@@ -326,6 +323,37 @@ for (const operation of ['set', 'add', 'scale']) {
   });
 }
 
+test('covar set leaves all persisted state unchanged when summary metadata is invalid', () => {
+  for (const ratio of [undefined, 0, -2, 1.5, Infinity]) {
+    const { EXEC, main } = summaryFixture(ratio, 1);
+    main.data.row.Score = { values: [1, 3, 'NA'], svalues: [91, 'NA'] };
+    const before = main.snapshot();
+    const response = EXEC.execCommand('covar set --row --all Score 7');
+    assert.equal(response.error?.code, 'EXECUTION_ERROR', `summary ratio: ${ratio}`);
+    assert.deepEqual(main.snapshot(), before, `summary ratio: ${ratio}`);
+  }
+});
+
+test('identical and skipped-only covariate edits preserve saved summaries and dirty state', () => {
+  const { run, main, SRCHSTATE } = summaryFixture(2, 1);
+  main.data.row.Score = { values: [3, '3', '!CUT!', 'NA'], svalues: [91, 92] };
+  main.data.row['Group Name'] = { values: ['A', 'A', '!CUT!'], svalues: ['B', '!CUT!'] };
+  const before = main.snapshot();
+  SRCHSTATE.setAxisSearchResultsVec('Row', [1]);
+  run('covar set --row Score 3');
+  assert.deepEqual(main.snapshot(), before);
+  SRCHSTATE.clearAllSearchResults();
+  SRCHSTATE.setAxisSearchResultsVec('Row', [2, 3]);
+  run('covar set --row Score 3');
+  run('covar scale --row Score 1');
+  assert.deepEqual(main.snapshot(), before);
+  SRCHSTATE.clearAllSearchResults();
+  SRCHSTATE.setAxisSearchResultsVec('Row', [3, 4]);
+  run('covar add --row Score 5');
+  run('covar set --row --all "Group Name" A');
+  assert.deepEqual(main.snapshot(), before);
+});
+
 test('editing continuous values recomputes fixed-size row windows from mixed storage types', () => {
   const { run, main, SRCHSTATE } = summaryFixture(3, 2);
   main.data.row.Score = { values: ['27', '33', '33', null, '  ', 'NA'], svalues: [0, 0] };
@@ -333,7 +361,7 @@ test('editing continuous values recomputes fixed-size row windows from mixed sto
   run('covar set --row Score 41');
   const { values, svalues } = main.data.row.Score;
   assert.deepEqual(values, ['27', 41, '33', null, '  ', 'NA']);
-  assert.deepEqual(svalues, [101 / 3, 'NA']);  // [0, 3), [3, 6)
+  assert.deepEqual(Array.from(svalues), [101 / 3, 'NA']);  // [0, 3), [3, 6)
 });
 
 test('column summary windows use the column interval and include the partial final window', () => {
@@ -341,7 +369,7 @@ test('column summary windows use the column interval and include the partial fin
   main.data.column.Score = { values: [1, '3', 5, 7, 'NA', 9, 11, 13], svalues: [0, 0, 0] };
   SRCHSTATE.setAxisSearchResultsVec('Column', [8]);
   run('covar set --column Score 17');
-  assert.deepEqual(main.data.column.Score.svalues, [3, 8, 14]);  // [0, 3), [3, 6), [6, 8)
+  assert.deepEqual(Array.from(main.data.column.Score.svalues), [3, 8, 14]);  // [0, 3), [3, 6), [6, 8)
 });
 
 test('continuous summary windows distinguish structural cuts, missing data, and numerical zero', () => {
@@ -352,7 +380,7 @@ test('continuous summary windows distinguish structural cuts, missing data, and 
   };
   SRCHSTATE.setAxisSearchResultsVec('Row', [8]);
   run('covar set --row Score 4');
-  assert.deepEqual(main.data.row.Score.svalues, ['!CUT!', 'NA', 4, 0]);
+  assert.deepEqual(Array.from(main.data.row.Score.svalues), ['!CUT!', 'NA', 4, 0]);
 });
 
 test('continuous summary means stay finite at both ends of the numeric range', () => {
@@ -399,5 +427,5 @@ test('discrete summary windows retain the existing mode and first-seen tie break
   main.data.row['Group Name'] = { values: ['A', 'B', 'B', 'A', 'B', 'B', 'A', 'B'], svalues: ['A', 'A', 'A'] };
   SRCHSTATE.setAxisSearchResultsVec('Row', [5]);
   run('covar set --row "Group Name" A');
-  assert.deepEqual(main.data.row['Group Name'].svalues, ['B', 'A', 'A']);  // [ABB], [AAB], [AB]
+  assert.deepEqual(Array.from(main.data.row['Group Name'].svalues), ['B', 'A', 'A']);  // [ABB], [AAB], [AB]
 });

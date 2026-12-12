@@ -365,7 +365,8 @@
           value = Number(value);
           if (!Number.isFinite(value)) fail("INVALID_VALUE", "Expected a finite continuous value.");
         }
-        const { values } = map.getAxisCovariateData(target)[covariateName];
+        const data = map.getAxisCovariateData(target)[covariateName];
+        const { values, svalues } = data;
         const positions = all ? Array.from(values.keys()) : SRCHSTATE.getAxisSearchResults(target).map(index => index - 1);
         if (!all && !positions.length) fail("NO_SELECTION", `No ${target} labels selected.`);
         // Compute all values before any write so invalid positions or an
@@ -377,15 +378,26 @@
           const old = values[index];
           // A cut marks a structural axis gap, not a missing datum that set can replace.
           if (old === cut) return old;
-          if (set) return value;
+          if (set) return unchangedNumber(old, value) ? old : value;
           if (isMissing(old)) return old;
           const result = apply(Number(old), value);
           if (!Number.isFinite(result)) fail("INVALID_VALUE", `Arithmetic at index ${index} would produce a non-finite value.`);
-          return result;
+          return unchangedNumber(old, result) ? old : result;
         });
-        positions.forEach((index, offset) => { values[index] = edited[offset]; });
+        if (!positions.some((index, offset) => !Object.is(values[index], edited[offset]))) return;
+        // Finish summary derivation before publishing any part of the edit.
+        const nextValues = values.slice();
+        positions.forEach((index, offset) => { nextValues[index] = edited[offset]; });
+        const nextSummary = svalues == null ? null : map.computeCovariateSummary(target, nextValues, palette.type);
+        data.values = nextValues;
+        if (nextSummary !== null) data.svalues = nextSummary;
         map.setUnAppliedChanges(true);
-        map.summarizeCovariate(target, covariateName, palette.type);
+
+        function unchangedNumber(previous, next) {
+          // A number already stored as a string need not be rewritten.
+          return !discrete && typeof next === "number" && typeof previous === "string" &&
+            !isMissing(previous) && Object.is(Number(previous), next);
+        }
       },
     });
   }

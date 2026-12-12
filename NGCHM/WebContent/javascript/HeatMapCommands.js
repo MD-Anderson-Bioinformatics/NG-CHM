@@ -144,7 +144,7 @@
   // available to legacy callers during the command migration.
   EXEC.registerMapRoute = function registerMapRoute(command, {
     subCommand, groupDescription, axis = false, parameters = [], normalize = args => args,
-    errors = [], preconditions = [], execute, ...metadata
+    errors = [], preconditions = [], usageOnMissing, execute, ...metadata
   }) {
     const specs = [mapArgument, ...(axis ? [axisArgument] : []), ...parameters];
     const options = new Map(specs.filter(arg => arg.option).map(arg => [arg.option, arg]));
@@ -181,7 +181,9 @@
         if (Object.keys(args).some(key => !names.has(key))) invalid("Unexpected command arguments.");
         for (const { name, required, schema } of specs) {
           if (!Object.hasOwn(args, name)) {
-            if (required) invalid(`Missing ${name}.`);
+            if (required) {
+              throw new EXEC.CommandError("INVALID_ARGUMENTS", `Missing ${name}.`, { showUsage: usageOnMissing === name });
+            }
             continue;
           }
           if (schema.type === "string") {
@@ -331,6 +333,7 @@
   EXEC.registerMapRoute("heatmap", {
     subCommand: "get-labels",
     axis: true,
+    usageOnMissing: "axis",
     description: "Get the labels on an axis of a heatmap.",
     examples: [{ text: "heatmap get-labels row", arguments: { axis: "row" } }],
     result: strings,

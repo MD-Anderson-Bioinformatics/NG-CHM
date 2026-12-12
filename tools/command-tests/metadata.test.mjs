@@ -26,6 +26,27 @@ test('explicit and flag help share a validated named request and render the same
   }
 });
 
+test('an explicitly empty subcommand must not redirect to group help', () => {
+  const { NgChm: { EXEC }, runDialog } = loadCommands();
+  for (const input of [
+    'heatmap "" --help', ['heatmap', '', '--help'],
+    { command: 'heatmap', arguments: { tokens: ['', '--help'] } },
+    { command: 'heatmap', arguments: { subCommand: '' } },
+  ]) {
+    for (const parseOnly of [false, true]) {
+      const sink = output();
+      const reply = EXEC.execCommand(input, { parseOnly, output: sink });
+      assert.equal(reply.status, 'error', JSON.stringify(input));
+      assert.equal(reply.error?.code, 'INVALID_ARGUMENTS');
+      assert.deepEqual(sink.lines, []);
+    }
+  }
+  const rejected = runDialog('heatmap "" --help');
+  assert.deepEqual(rejected.errors, ['heatmap: a subcommand is required.']);
+  assert.ok(!rejected.lines.includes('Usage:'));
+  assert.ok(runDialog('heatmap --help').lines.includes('heatmap list'));
+});
+
 test('explicit help rejects unknown targets and excess arguments even without an output sink', () => {
   const { NgChm: { EXEC } } = loadCommands();
   for (const [input, code] of [
