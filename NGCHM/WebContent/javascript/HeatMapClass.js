@@ -336,7 +336,11 @@
         entry.fetchTime = performance.now();
       }
       const tileName = level + "." + tileRow + "." + tileColumn;
-      this.heatMap.loadHeatMapTile({ tileCacheName, layer, level, tileName });
+      const grid = this.heatMap.datalevels[level];
+      this.heatMap.loadHeatMapTile({
+        tileCacheName, layer, level, tileName, tileRow, tileRows: grid.numTileRows,
+        rows: grid.numRowsInTile(tileRow), cols: grid.numColsInTile(tileColumn),
+      });
 
       return null;
     }
@@ -533,6 +537,17 @@
 
     isTileInWindow(tile) {
       return this.tileWindow.isTileInWindow(tile);
+    }
+
+    // An incomplete render may have used or requested any coarser level on
+    // its fallback chain. Invalidate conservatively on updates to that chain.
+    usesTileUpdate(tile) {
+      if (this.isTileInWindow(tile)) return true;
+      if (tile.layer !== this.win.layer || this.allTilesAvailable()) return false;
+      for (let level = this.datalevel.lowerLevel; level; level = level.lowerLevel) {
+        if (tile.level === level.level) return true;
+      }
+      return false;
     }
   }
   // END class AccessWindow
@@ -1307,14 +1322,7 @@
     /*
 	  Saves data from plugin to mapConfig--this is data that did NOT originally come from the NGCHM.
 	*/
-    HeatMap.prototype.saveDataFromPluginToMapConfig = function (nonce, dataFromPlugin) {
-      try {
-        var paneId = document.querySelectorAll('[data-nonce="' + nonce + '"]')[0].parentElement
-          .parentElement.id;
-      } catch (err) {
-        throw "Cannot determine pane for given nonce";
-        return false;
-      }
+    HeatMap.prototype.saveDataFromPluginToMapConfig = function (paneId, dataFromPlugin) {
       if (!this.mapConfig.hasOwnProperty("panel_configuration")) {
         this.mapConfig["panel_configuration"] = {};
       }
@@ -1324,7 +1332,10 @@
       ) {
         this.mapConfig.panel_configuration[paneId] = {};
       }
-      this.mapConfig.panel_configuration[paneId].dataFromPlugin = dataFromPlugin;
+      const pane = this.mapConfig.panel_configuration[paneId];
+      if (JSON.stringify(pane.dataFromPlugin) === JSON.stringify(dataFromPlugin)) return;
+      pane.dataFromPlugin = dataFromPlugin;
+      this.setUnAppliedChanges(true);
     };
 
     /***********  Methods for accessing mapData ****************/

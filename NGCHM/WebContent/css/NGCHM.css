@@ -792,6 +792,33 @@ span.button.tab-button {
     display:inline-block;
 }
 
+.ngchm-tile-notice, .ngchm-tile-view-warning {
+	background: #fff4d4;
+	color: #372800;
+	border: 1px solid #b5913b;
+	border-radius: 4px;
+	padding: .35em .55em;
+}
+
+.ngchm-tile-notice {
+	position: fixed;
+	bottom: .5em;
+	left: .5em;
+	max-width: min(34em, 90vw);
+	z-index: 10000;
+	overflow-wrap: anywhere;
+}
+
+.ngchm-tile-notice summary { cursor: pointer; }
+
+.ngchm-tile-view-warning {
+	position: absolute;
+	top: .25em;
+	left: .25em;
+	z-index: 2;
+	pointer-events: none;
+}
+
 .detail_canvas {
 	position:absolute;
 	height:82%;

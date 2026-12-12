@@ -31,6 +31,22 @@
   // The loader we are using to access all NG-CHMs. It will be created and
   // initialized when we know the type of the source.
   var ngchmLoader = null;
+  let loaderLifetime;
+  let loadedBy;
+
+  // An archive save belongs to a loaded map and the loader that supplied it.
+  MMGR.getArchiveSource = function (map) {
+    if (!loadedBy || loadedBy !== ngchmLoader || !allHeatMaps.includes(map)) return null;
+    return { fromServer: loadedBy.fileSrc === MMGR.API_SOURCE, signal: loaderLifetime.signal };
+  };
+
+  function replaceLoader(loader) {
+    const previous = loaderLifetime;
+    ngchmLoader = loader;
+    loaderLifetime = new AbortController();
+    previous?.abort();
+    return loader;
+  }
 
   MMGR.getSource = function getSource() {
     if (!ngchmLoader) {
@@ -61,6 +77,7 @@
   function WebLoader () {
     this.worker = null;
     this.mapsInitialized = 0;
+    this.heatMapCache = new Map();
   }
 
   // Return the API endpoint for NG-CHMs loaded from an API endpoint.
@@ -118,7 +135,7 @@
     wS += "function tileURL(job){return baseURL+";
     if (fileSrc === MMGR.API_SOURCE) {
       wS +=
-        '"GetTile?map=" + job.mapId + "&datalayer=" + job.layer + "&level=" + job.level + "&tile=" + job.tileName';
+        '"GetTile?map=" + encodeURIComponent(job.mapId) + "&datalayer=" + encodeURIComponent(job.layer) + "&level=" + encodeURIComponent(job.level) + "&tile=" + encodeURIComponent(job.tileName)';
     } else {
       wS += 'job.mapId+"/"+job.layer+"/"+job.level+"/"+job.tileName+".tile"';
     }
@@ -133,6 +150,7 @@
       active++;
       const req = new XMLHttpRequest();
       req.open("GET", tileURL(job), true);
+      req.timeout = 30000;
       req.responseType = "arraybuffer";
       req.onreadystatechange = function () {
         if (req.readyState == req.DONE) {
@@ -140,8 +158,8 @@
           if (pending.length > 0) {
             loadTile(pending.shift());
           }
-          if (req.status != 200) {
-            postMessage({ op: "tileLoadFailed", mapId: job.mapId, job });
+          if (req.status !== 200 || !req.response) {
+            postMessage({ op: "tileLoadFailed", mapId: job.mapId, job, status: req.status });
           } else {
             // Transfer buffer to main thread.
             postMessage({ op: "tileLoaded", mapId: job.mapId, job, buffer: req.response }, [
@@ -324,11 +342,10 @@
     }
   };
 
-  const heatMapCache = new Map();
   WebLoader.prototype.getHeatMap = function getHeatMap (msgData) {
     let map;
-    if (heatMapCache.has(msgData.mapId)) {
-      map = heatMapCache.get(msgData.mapId);
+    if (this.heatMapCache.has(msgData.mapId)) {
+      map = this.heatMapCache.get(msgData.mapId);
     } else {
       map = new HEAT.HeatMap(
         msgData.mapName,  // Speculative.
@@ -338,7 +355,7 @@
       );
       // Save loadSpec details in case we can and want to save it later.
       map.loadSpec = { mapId: msgData.mapId, mapName: msgData.mapName };
-      heatMapCache.set(msgData.mapId, map);
+      this.heatMapCache.set(msgData.mapId, map);
     }
     if (msgData.op == "jsonLoaded" && msgData.name == "mapConfig") {
       map.mapName = msgData.json.data_configuration.map_information.name;
@@ -376,7 +393,7 @@
       console.log (`WebLoader: ${this.mapsInitialized}/${this.mapCount} maps initialized`);
     }
     if (this.mapsInitialized == this.mapCount) {
-      this.ngChmsLoaded.call(null, [...heatMapCache.values()]);
+      this.ngChmsLoaded.call(null, [...this.heatMapCache.values()]);
     }
   };
 
@@ -385,6 +402,7 @@
     if (debugWorker) console.log("Connecting worker message handler");
     const theLoader= this;
     this.setMessageHandler(function (e) {
+      if (ngchmLoader !== theLoader) return;
       if (debugWorker) console.log("Received message from WebLoader: " + e.data.op, { data: e.data });
       if (!e.data.mapId) {
         console.warn ('webworker message does not have expected heatmap id');
@@ -394,10 +412,9 @@
       }
       const heatMap = theLoader.getHeatMap (e.data);
       if (e.data.op === "tileLoaded") {
-        const tiledata = new Float32Array(e.data.buffer);
-        heatMap.tileRequestComplete(e.data.job.tileCacheName, tiledata);
+        tileArrived(heatMap, e.data.job, e.data.buffer);
       } else if (e.data.op === "tileLoadFailed") {
-        heatMap.tileRequestComplete(e.data.job.tileCacheName, null);
+        tileFailed(heatMap, e.data.job, e.data.status === 404 ? "missing" : "unavailable");
       } else if (e.data.op === "jsonLoaded") {
         heatMap.addJson (e.data.name, e.data.json);
       } else if (e.data.op === "jsonLoadFailed") {
@@ -465,127 +482,165 @@
   //
   // heatMap is current heatMap.
   // mapConfig is mapConfig of current map with current state.
+  const reportedTileProblems = new WeakMap();
+
+  function tileFailed(heatMap, job, problem) {
+    let reported = reportedTileProblems.get(heatMap);
+    if (!reported) reportedTileProblems.set(heatMap, reported = new Map());
+    if (reported.get(job.tileCacheName) !== problem) {
+      reported.set(job.tileCacheName, problem);
+      UHM.reportTileProblem(heatMap, job, problem);
+    }
+    heatMap.tileRequestComplete(job.tileCacheName, null);
+  }
+
+  function validTileSize(bytes, level, row, tileRows, rows, cols) {
+    const rowBytes = cols * Float32Array.BYTES_PER_ELEMENT;
+    const expected = rows * rowBytes;
+    if (!Number.isSafeInteger(expected) || rows <= 0 || cols <= 0) return false;
+    if (bytes === expected) return true;
+    // ImportTileData historically writes one overlapping row in interior
+    // horizontal ribbon tiles. It is not part of the viewer's logical grid.
+    return level === "rh" && row > 1 && row < tileRows && bytes === expected + rowBytes;
+  }
+
+  function tileArrived(heatMap, job, buffer) {
+    if (!buffer || !validTileSize(buffer.byteLength, job.level, job.tileRow, job.tileRows, job.rows, job.cols)) {
+      tileFailed(heatMap, job, "unavailable");
+      return;
+    }
+    heatMap.tileRequestComplete(job.tileCacheName, new Float32Array(buffer));
+    if (reportedTileProblems.get(heatMap)?.delete(job.tileCacheName)) UHM.resolveTileProblem(heatMap, job);
+  }
+
+  // On save, check the filename and uncompressed length of each declared
+  // physical tile. Undeclared fallback levels have no files of their own.
+  async function findTileGaps(configs, entries, signal) {
+    const groups = new Map();
+    let expected = 0;
+    for (const [directory, config] of configs) {
+      const { levels, data_layer: layers } = config.data_configuration.map_information;
+      for (const layer of Object.keys(layers)) {
+        for (const [level, description] of Object.entries(levels)) {
+          const { tile_rows: rows, tile_cols: cols } = description;
+          if (!Number.isSafeInteger(rows) || rows < 1 || !Number.isSafeInteger(cols) || cols < 1) {
+            throw new Error("Invalid tile grid in the map configuration.");
+          }
+          expected += rows * cols;
+          if (!Number.isSafeInteger(expected)) throw new Error("Tile grid is too large to validate.");
+          groups.set(`${directory}/${layer}/${level}/`, { level, rows, cols, description, present: new Set() });
+        }
+      }
+    }
+    let processed = 0;
+    let present = 0;
+    const yieldToViewer = () => new Promise(resolve => setTimeout(resolve, 0));
+    for (const { filename: name, uncompressedSize, directory } of entries) {
+      if (directory) continue;
+      if (++processed % 2048 === 0) {
+        await yieldToViewer();
+        signal?.throwIfAborted();
+      }
+      const base = name.lastIndexOf("/") + 1;
+      const grid = groups.get(name.slice(0, base));
+      if (!grid || !name.startsWith(`${grid.level}.`, base)) continue;
+      const match = /^([1-9]\d*)\.([1-9]\d*)\.(?:tile|bin)$/.exec(name.slice(base + grid.level.length + 1));
+      if (!match) continue;
+      const row = Number(match[1]);
+      const col = Number(match[2]);
+      if (row <= grid.rows && col <= grid.cols) {
+        const { rows_per_tile: rowSpan, cols_per_tile: colSpan, total_rows: height, total_cols: width } = grid.description;
+        const rows = Math.min(rowSpan, height - (row - 1) * rowSpan);
+        const cols = Math.min(colSpan, width - (col - 1) * colSpan);
+        if (!validTileSize(uncompressedSize, grid.level, row, grid.rows, rows, cols)) {
+          throw new Error(`Unexpected tile length for ${name}.`);
+        }
+        const index = (row - 1) * grid.cols + col - 1;
+        if (!grid.present.has(index)) {
+          grid.present.add(index);
+          ++present;
+        }
+      }
+    }
+    const count = expected - present;
+    const examples = [];
+    if (count) for (const [directory, grid] of groups) {
+      const size = grid.rows * grid.cols;
+      if (grid.present.size === size) continue;
+      for (let index = 0; index < size && examples.length < 8; ++index) {
+        if (++processed % 2048 === 0) {
+          await yieldToViewer();
+          signal?.throwIfAborted();
+        }
+        if (!grid.present.has(index)) {
+          examples.push(`${directory}${grid.level}.${Math.floor(index / grid.cols) + 1}.${index % grid.cols + 1}`);
+        }
+      }
+      if (examples.length === 8) break;
+    }
+    return { count, examples };
+  }
+
+  function archiveName(heatMap, gaps) {
+    return heatMap.mapName + (gaps.count ? "-incomplete.ngchm" : ".ngchm");
+  }
+
   MMGR.zipSaveMapProperties = zipSaveMapProperties;
-  function zipSaveMapProperties(heatMap, mapConf, progressMeter) {
-    // Start the zip file creation process by instantiating a
-    // zipWriter.
-    return new Promise((resolve, reject) => {
-      resolve(new zip.ZipWriter(new zip.BlobWriter()));
-    })
-      .then((zipWriter) => addAllZipEntries(zipWriter))
-      .then((zipWriter) => {
-        // Convert zipWriter contents into a blob.
-        return zipWriter.close();
-      })
-      .then((blob) => {
-        saveAs(blob, heatMap.mapName + ".ngchm");
-        return true;
-      })
-      .catch((error) => {
-        if (error != "Cancelled by user") {
-          const msgBox = UHM.newMessageBox("error-saving-ngchm");
-          msgBox.style.width = "20em";
-          UHM.setNewMessageBoxHeader(msgBox, "Failed to save NG-CHM");
-          const txtBox = UHM.getNewMessageTextBox(msgBox);
-          txtBox.innerHTML =
-            "<P><B>The NG-CHM was not saved.</B></P><P>The following error details were recorded:</P><P><B>" +
-            error +
-            "</B></P>";
-          UHM.setNewMessageBoxButton(msgBox, "close", {
-            type: "text",
-            text: "Close",
-            tooltip: "Closes this dialog",
-            default: true,
-          });
-          UHM.displayNewMessageBox(msgBox);
+  async function zipSaveMapProperties(heatMap, mapConf, progressMeter, { signal, confirmIncomplete } = {}) {
+    try {
+      const entries = Object.values(ngchmLoader.zipFiles);
+      // The bundled writer trims names. Do not silently rename entries.
+      if (entries.some(entry => entry.filename.trim() !== entry.filename)) {
+        throw new Error("This archive has an entry with leading or trailing whitespace in its name.");
+      }
+      // Use directory names recorded by the loader, not the maps' display names.
+      const descriptors = new Map();
+      const configs = new Map();
+      for (const [directory, map] of ngchmLoader.mapsByDirectory) {
+        const config = map === heatMap && mapConf ? mapConf : map.mapConfig;
+        configs.set(directory, config);
+        descriptors.set(`${directory}/mapConfig.json`, JSON.stringify(config));
+        descriptors.set(`${directory}/mapData.json`, JSON.stringify(map.mapData));
+      }
+      const gaps = await findTileGaps(configs, entries, signal);
+      if (gaps.count && !(await confirmIncomplete?.(gaps))) return "cancelled";
+      signal?.throwIfAborted();
+      const writer = new zip.ZipWriter(new zip.BlobWriter());
+      for (const [index, entry] of entries.entries()) {
+        signal?.throwIfAborted();
+        if (progressMeter && !progressMeter((index + 1) / (entries.length + 1))) return false;
+        if (entry.directory) {
+          await writer.add(entry.filename, undefined, { directory: true });
+        } else {
+          const blob = await entry.getData(new zip.BlobWriter(), { checkSignature: true, signal });
+          if (blob.size !== entry.uncompressedSize) throw new Error(`Incomplete ZIP entry ${entry.filename}.`);
+          const replacement = descriptors.get(entry.filename);
+          // Keep the exact original bytes if the loaded descriptor did not change.
+          const changed = descriptors.has(entry.filename) &&
+            replacement !== JSON.stringify(JSON.parse(await blob.text()));
+          await writer.add(entry.filename, changed ? new zip.TextReader(replacement) : new zip.BlobReader(blob), { signal });
         }
-        return false;
+      }
+      if (progressMeter && !progressMeter(1)) return false;
+      const archive = await writer.close();
+      signal?.throwIfAborted();
+      saveAs(archive, archiveName(heatMap, gaps));
+      return gaps.count ? "incomplete" : true;
+    } catch (error) {
+      if (signal?.aborted) return "cancelled";
+      const msgBox = UHM.newMessageBox("error-saving-ngchm");
+      msgBox.style.width = "20em";
+      UHM.setNewMessageBoxHeader(msgBox, "Failed to save NG-CHM");
+      const txtBox = UHM.getNewMessageTextBox(msgBox);
+      txtBox.textContent = "The NG-CHM was not saved. " + error;
+      UHM.setNewMessageBoxButton(msgBox, "close", {
+        type: "text",
+        text: "Close",
+        tooltip: "Closes this dialog",
+        default: true,
       });
-
-    // Returns a promise to add all the entries in heatMap.zipFiles
-    // to the zipWriter.
-    function addAllZipEntries(zipWriter) {
-      return new Promise((resolve, reject) => {
-        const zipKeys = Object.keys(ngchmLoader.zipFiles);
-
-        // Add the first entry in zipFiles.  It will add
-        // the next entry when it completes and so on,
-        // until all have been added.
-        addEntry(0);
-
-        // Add the next entry from zipKeys.
-        // Resolve the promise when done.
-        function addEntry(fileIndex) {
-          // Update the progressMeter.
-          const progress = (1 + fileIndex) / (1 + zipKeys.length);
-          if (progressMeter) {
-            const keepGoing = progressMeter(progress);
-            if (!keepGoing) {
-              reject("Cancelled by user");
-            }
-          }
-
-          if (fileIndex == zipKeys.length) {
-            resolve(zipWriter); /* No more files to add: resolve promise */
-          } else {
-            // Get a promise to add the zip entry depending on its type.
-            const keyVal = zipKeys[fileIndex];
-            const entry = ngchmLoader.zipFiles[keyVal];
-            let promise;
-            if (keyVal.indexOf("bin") >= 0 || keyVal.indexOf("tile") >= 0) {
-              // Directly add all binary zip entries directly to the new zip file
-              promise = zipCopyBin(entry);
-            } else if (keyVal.indexOf("/mapConfig.json") > 0) {
-              const mapName = keyVal.substring(0, keyVal.indexOf("/mapConfig.json"));
-              const map = MMGR.getHeatMapByName(mapName);
-              // Add the modified config data.
-              promise = addTextContents(
-                entry.filename,
-                JSON.stringify(heatMap == map ? (mapConf || heatMap.mapConfig) : map.mapConfig),
-              );
-            } else if (keyVal.indexOf("/mapData.json") >= 0) {
-              // Add the potentially modified data.
-              const mapName = keyVal.substring(0, keyVal.indexOf("/mapData.json"));
-              const map = MMGR.getHeatMapByName(mapName);
-              promise = addTextContents(
-                entry.filename,
-                JSON.stringify(map.mapData),
-              );
-            } else {
-              // Directly add all other text zip entries to the new zip file.
-              promise = zipCopyText(entry);
-            }
-            // When the promise resolves, advance to the next entry.
-            promise.then(() => addEntry(fileIndex + 1));
-          }
-        }
-      });
-
-      // Return a promise to copy the text zip entry
-      // to the new zip file.
-      function zipCopyText(entry) {
-        return entry.getData(new zip.TextWriter()).then((text) => {
-          return addTextContents(entry.filename, text);
-        });
-      }
-
-      // Return a promise to copy a binary zip entry
-      // to the new zip file.
-      function zipCopyBin(entry) {
-        return entry.getData(new zip.BlobWriter()).then((blob) => {
-          return addBinContents(entry.filename, blob);
-        });
-      }
-
-      // Return a promise to add text contents to the zip file.
-      function addTextContents(name, contents) {
-        return zipWriter.add(name, new zip.TextReader(contents));
-      }
-
-      // Return a promise to add binary contents to the zip file.
-      function addBinContents(name, contents) {
-        return zipWriter.add(name, new zip.BlobReader(contents));
-      }
+      UHM.displayNewMessageBox(msgBox);
+      return false;
     }
   }
 
@@ -614,10 +669,68 @@
   }
 
   MMGR.zipMapProperties = zipMapProperties;
-  function zipMapProperties(heatMap, jsonData) {
-    const url = MMGR.getApi() + "ZippedMap?map=" + heatMap.loadSpec.mapId;
-    callServlet("POST", url, jsonData);
-    return true;
+  async function zipMapProperties(heatMap, mapConfig, { signal, confirmIncomplete } = {}) {
+    try {
+      const mapId = heatMap.loadSpec.mapId;
+      const url = MMGR.getApi() + "ZippedMap?map=" + encodeURIComponent(mapId);
+      // Send serialized descriptors so the server does not reinterpret numeric values.
+      const expected = { mapConfig: JSON.stringify(mapConfig), mapData: JSON.stringify(heatMap.mapData) };
+      const inventory = await fetch(`${url}&inventory=tiles`, { signal, cache: "no-store" });
+      if (!inventory.ok || !inventory.headers.get("Content-Type")?.startsWith("application/json")) return false;
+      const files = await inventory.json();
+      if (!Array.isArray(files)) return false;
+      const inventorySizes = new Map();
+      for (const entry of files) {
+        if (!entry || typeof entry.filename !== "string" || !isTileFilename(entry.filename, mapId) ||
+            !Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 0 || inventorySizes.has(entry.filename)) {
+          return false;
+        }
+        inventorySizes.set(entry.filename, entry.uncompressedSize);
+      }
+      const configs = new Map([[mapId, JSON.parse(expected.mapConfig)]]);
+      const gaps = await findTileGaps(configs, files, signal);
+      if (gaps.count && !(await confirmIncomplete?.(gaps))) return "cancelled";
+      signal?.throwIfAborted();
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(expected),
+        signal,
+      });
+      // The old servlet can return HTTP 200 for a config-only or incomplete ZIP.
+      if (!response.ok || response.headers.get("Content-Type") !== "application/vnd.ngchm+zip") return false;
+      const archive = await response.blob();
+      const reader = new zip.ZipReader(new zip.BlobReader(archive));
+      try {
+        const entries = await reader.getEntries();
+        for (const entry of entries) {
+          if (!entry.directory && isTileFilename(entry.filename, mapId)) {
+            // A valid ZIP entry can still be shorter than the preflight file.
+            if (inventorySizes.get(entry.filename) !== entry.uncompressedSize || !inventorySizes.delete(entry.filename)) {
+              return false;
+            }
+          }
+        }
+        if (inventorySizes.size) return false;
+        for (const [name, value] of Object.entries(expected)) {
+          const matches = entries.filter(entry => !entry.directory && entry.filename === `${mapId}/${name}.json`);
+          if (matches.length !== 1 || await matches[0].getData(new zip.TextWriter(), { checkSignature: true }) !== value) return false;
+        }
+      } finally {
+        await reader.close();
+      }
+      signal?.throwIfAborted();
+      saveAs(archive, archiveName(heatMap, gaps));
+      return gaps.count ? "incomplete" : true;
+    } catch (error) {
+      if (signal?.aborted) return "cancelled";
+      console.error("Failed to download a complete NG-CHM archive", error);
+      return false;
+    }
+  }
+
+  function isTileFilename(name, mapId) {
+    return name.startsWith(`${mapId}/`) && /^[^/]+\/[^/]+\/[^/]+\.(?:tile|bin)$/.test(name.slice(mapId.length + 1));
   }
 
   // CLASS ZipFileLoader.
@@ -625,7 +738,8 @@
   function ZipFileLoader() {
     this.fileSrc = MMGR.ZIP_SOURCE;
     this.mapNames = [];
-    this.zipFiles = {};
+    this.mapsByDirectory = new Map();
+    this.zipFiles = Object.create(null);
   }
 
   // Load the NG-CHMs contained in an open zip file.
@@ -703,13 +817,15 @@
       const maps = [];
       let numInitialized = 0;
       // Maps will initialize asynchronously.
-      for (const heatMapName of this.mapNames) {
-        maps.push (new HEAT.HeatMap(
-          heatMapName,
+      for (const directory of this.mapNames) {
+        const map = new HEAT.HeatMap(
+          directory,
           updateCallbacks,
-          this.getTileLoaderGetter(),
+          this.getTileLoaderGetter(directory),
           noteInitialized
-        ));
+        );
+        this.mapsByDirectory.set(directory, map);
+        maps.push(map);
       }
       // Helper function.
       function noteInitialized () {
@@ -722,12 +838,12 @@
     };
 
   // Initiates loading of the heatMap's configuration files from the zip file.
-  ZipFileLoader.prototype.loadConfigFiles = function loadNgChmFromZip(heatMap) {
-    const mapConfigName = heatMap.mapName + "/mapConfig.json";
-    const mapDataName = heatMap.mapName + "/mapData.json";
+  ZipFileLoader.prototype.loadConfigFiles = function loadNgChmFromZip(heatMap, directory) {
+    const mapConfigName = directory + "/mapConfig.json";
+    const mapDataName = directory + "/mapData.json";
     if (mapConfigName in this.zipFiles && mapDataName in this.zipFiles) {
-      setTimeout(() => { this.zipFetchJson(heatMap, "mapConfig"); });
-      setTimeout(() => { this.zipFetchJson(heatMap, "mapData"); });
+      setTimeout(() => { this.zipFetchJson(heatMap, directory, "mapConfig"); });
+      setTimeout(() => { this.zipFetchJson(heatMap, directory, "mapData"); });
     } else {
       UHM.mapLoadError(heatMap.mapName, "Missing NG-CHM content");
     }
@@ -735,8 +851,8 @@
 
   // Fetch a json file "${name}.json" for ${heatMap} from the zip file
   // and add it to the heatmap.
-  ZipFileLoader.prototype.zipFetchJson = function zipFetchJson(heatMap, name) {
-    const entry = this.zipFiles[`${heatMap.mapName}/${name}.json`];
+  ZipFileLoader.prototype.zipFetchJson = function zipFetchJson(heatMap, directory, name) {
+    const entry = this.zipFiles[`${directory}/${name}.json`];
     entry.getData(new zip.TextWriter(), {}).then((text) => {
       heatMap.addJson (name, JSON.parse(text));
     });
@@ -748,12 +864,12 @@
   // - returns a function for loading tiles for that HeatMap
   //   from the zip file.
   //
-  ZipFileLoader.prototype.getTileLoaderGetter = function getTileLoaderGetter() {
+  ZipFileLoader.prototype.getTileLoaderGetter = function getTileLoaderGetter(directory) {
     const loader = this;
     return function getTileLoader (heatMap) {
-      loader.loadConfigFiles(heatMap);
+      loader.loadConfigFiles(heatMap, directory);
       return function loadTile (job) {
-        loader.fetchTile (heatMap, job);
+        loader.fetchTile (heatMap, directory, job);
       };
     };
   };
@@ -762,40 +878,35 @@
   //
   // Calls heatMap.tileRequestComplete when done.
   //
-  ZipFileLoader.prototype.fetchTile = function zipFetchTile(heatMap, job) {
+  ZipFileLoader.prototype.fetchTile = function zipFetchTile(heatMap, directory, job) {
     const debug = false;
+    const complete = (data, problem) => {
+      if (ngchmLoader !== this) return;
+      if (data) tileArrived(heatMap, job, data);
+      else tileFailed(heatMap, job, problem);
+    };
     const baseName =
-      heatMap.mapName + "/" + job.layer + "/" + job.level + "/" + job.tileName;
+      directory + "/" + job.layer + "/" + job.level + "/" + job.tileName;
     let entry = this.zipFiles[baseName + ".tile"];
-    if (typeof entry === "undefined") {
+    if (!entry || entry.directory) {
       // Tiles in ancient NG-CHMs had a .bin extension.
       entry = this.zipFiles[baseName + ".bin"];
     }
-    if (typeof entry === "undefined") {
-      console.error("Request for unknown zip tile: " + baseName);
-      heatMap.tileRequestComplete(job.tileCacheName, null);
+    if (!entry || entry.directory) {
+      complete(null, "missing");
     } else {
-      setTimeout(function getEntryData() {
-        entry
-          .getData(new zip.BlobWriter())
-          .then(function (blob) {
-            if (debug) console.log("Got blob for tile " + job.tileCacheName);
-            const fr = new FileReader();
-
-            fr.onerror = function () {
-              console.error("Error in zip file reader", fr.error);
-              heatMap.tileRequestComplete(job.tileCacheName, null);
-            };
-            fr.onload = function (e) {
-              const arrayBuffer = fr.result;
-              const far32 = new Float32Array(arrayBuffer);
-              heatMap.tileRequestComplete(job.tileCacheName, far32);
-            };
-            fr.readAsArrayBuffer(blob);
-          })
-          .catch((error) => {
-            console.error("Error getting zip tile data", error);
-          });
+      setTimeout(async function getEntryData() {
+        let buffer;
+        try {
+          const blob = await entry.getData(new zip.BlobWriter(), { checkSignature: true });
+          buffer = await blob.arrayBuffer();
+        } catch (error) {
+          console.error("Error getting zip tile data", error);
+          complete(null, "unavailable");
+          return;
+        }
+        if (debug) console.log("Got data for tile " + job.tileCacheName);
+        complete(buffer);
       }, 1);
     }
   };
@@ -867,8 +978,9 @@
     // - When all maps have completed loading, ngChmsLoaded() is called.
     //
     MMGR.loadWebMaps = function loadWebMaps (srcInfo, updateCallbacks, ngChmsLoaded) {
-      ngchmLoader = new WebLoader();
-      ngchmLoader.loadWebMaps (srcInfo, updateCallbacks, saveMaps(ngChmsLoaded));
+      UHM.resetTileNotices?.();
+      const loader = replaceLoader(new WebLoader());
+      loader.loadWebMaps (srcInfo, updateCallbacks, saveMaps(loader, ngChmsLoaded));
     };
 
     // Initiates loading NG-CHM(s) from an open zip file.
@@ -877,8 +989,9 @@
     // - When all maps have completed loading, ngChmsLoaded() is called.
     //
     MMGR.loadZipMaps = function loadZipMaps (mapFile, updateCallbacks, ngChmsLoaded) {
-      ngchmLoader = new ZipFileLoader ();
-      ngchmLoader.readZipFile (mapFile, updateCallbacks, saveMaps(ngChmsLoaded));
+      UHM.resetTileNotices?.();
+      const loader = replaceLoader(new ZipFileLoader());
+      loader.readZipFile (mapFile, updateCallbacks, saveMaps(loader, ngChmsLoaded));
     };
 
     // Helper function.
@@ -887,8 +1000,10 @@
     // - saves the loaded maps to allHeatMaps.
     // - picks the initial heatMap.
     // - calls the callback function to indicate that all maps have loaded.
-    function saveMaps (callback) {
+    function saveMaps (loader, callback) {
       return function onMapsLoaded (maps) {
+        if (loader !== ngchmLoader) return;
+        loadedBy = loader;
         allHeatMaps = maps;
         heatMap = allHeatMaps[0];
         callback();

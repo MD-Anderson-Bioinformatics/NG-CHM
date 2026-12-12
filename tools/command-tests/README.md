@@ -251,3 +251,42 @@ JSON.parse(await context.executeTool(tool, { command: 'heatmap list' }));
 
 `webmcp.test.mjs` covers the adapter against the real viewer command engine
 with a stub browser registration API. The native browser check is separate.
+
+## Save integrity regression tests
+
+`archive.test.mjs` saves and reopens fixture ZIPs with separate directory and
+display names, duplicate display names, and names containing `tile`. It also
+checks that untouched entries keep their bytes. `save-ui.test.mjs` verifies
+that a failed or outdated server response does not clear unsaved changes.
+**Save to .ngchm** from a server-backed map requires the updated export endpoint
+and saves both descriptors to a new archive.
+
+Run the server checks with JDK 11 and the Apache Tomcat 9 embedded core and
+`javax.annotation-api` JARs on `TOMCAT_CLASSPATH`:
+
+```sh
+TOMCAT_CLASSPATH=/path/to/tomcat-embed-core.jar:/path/to/javax.annotation-api.jar \
+  bash tools/command-tests/run-server-save-tests.sh
+```
+
+The harness starts a loopback-only servlet container with a disposable map
+repository. It checks both descriptors and preserved tile bytes in exported
+archives, compatibility with legacy export requests, and rejection of incomplete exports.
+
+### Missing matrix tiles
+
+`archive.test.mjs` and `save-ui.test.mjs` cover missing physical tiles across
+layers, legacy `.bin` names, and the incomplete-copy decision. Regressions
+check the exact byte length of present tiles (including partial edge tiles)
+and reject exports that lose or shorten a tile from the source inventory. The server harness
+also checks the `ZippedMap?map=…&inventory=tiles` filenames and lengths and
+`GetTile`'s explicit 404 for a missing tile.
+
+Run `missing-tiles-smoke.mjs VIEWER_ROOT VIEWER_PAGE SHEET1_NGCHM` with the
+same `PLAYWRIGHT_DIR` and `CHROMIUM_BIN` as the other browser checks. It
+creates disposable archives and verifies that an unrequested gap does not
+block first display, a zoom exposes a missing detail tile without a dialog,
+a missing initial thumbnail produces a load error, and save requires an
+explicit decision before downloading an `-incomplete.ngchm` copy. It also
+checks restored thumbnail layers, badges on cached layer switches, and
+rejection of float-aligned truncated ZIP and HTTP tiles.

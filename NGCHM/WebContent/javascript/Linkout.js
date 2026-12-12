@@ -3862,12 +3862,12 @@ var linkoutsVersion = "undefined";
   function defineVanodiMessageHandler(op, fn) {
     vanodiMessageHandlers[op] = fn;
   }
-  function processVanodiMessage(instance, msg) {
+  function processVanodiMessage(instance, msg, source) {
     const debug = false;
     const fn = vanodiMessageHandlers[msg.op];
     if (debug)
       console.log({ m: "Processing Vanodi message", instance, msg, fn });
-    if (fn) fn(instance, msg);
+    if (fn) fn(instance, msg, source);
   }
 
   defineVanodiMessageHandler(
@@ -3949,7 +3949,7 @@ var linkoutsVersion = "undefined";
         if (data) {
           PIM.sendMessageToPlugin({ nonce, op: "plot", config, data });
           let dataFromPlugin = paneInfo.dataFromPlugin;
-          if (dataFromPlugin)
+          if (dataFromPlugin !== undefined)
             PIM.sendMessageToPlugin({
               nonce,
               op: "savedPluginData",
@@ -4042,13 +4042,8 @@ var linkoutsVersion = "undefined";
    */
   defineVanodiMessageHandler(
     "sendingPluginData",
-    function vanodiSaveData(instance, msg) {
-      let pluginInstances = PIM.getPluginInstances();
-      pluginInstances[instance.nonce]["dataFromPlugin"] = msg.pluginData;
-      MMGR.getHeatMap().saveDataFromPluginToMapConfig(
-        instance.nonce,
-        pluginInstances[instance.nonce]["dataFromPlugin"],
-      );
+    function vanodiSaveData(instance, msg, source) {
+      PIM.receivePluginData(instance, msg, source);
     },
   );
 
@@ -4187,7 +4182,7 @@ var linkoutsVersion = "undefined";
         }
         const instance = PIM.getPluginInstance(msg.nonce);
         if (instance) {
-          processVanodiMessage(instance, msg);
+          processVanodiMessage(instance, msg, e.source);
         }
       }
     }
