@@ -199,7 +199,9 @@
     const names = [];
     for (const preset of presetPalettes.get(colorMapType)) {
       presets.push(genPreset(key, clickHandler, preset, colorMapAxis, colorMapType));
-      names.push(`&nbsp;<b>${preset.name}</b>`);
+      const label = document.createElement("b");
+      label.textContent = `\u00a0${preset.name}`;
+      names.push(label);
       if (names.length == 3) {
         prefTable.addRow(presets.slice());
         prefTable.addRow(names.slice(), { fontWeight: "bold" });
@@ -258,220 +260,189 @@
 
   }
 
-  // Support for querying/modifying presets via execCommand.
-  //
-  const presetCommands = new Map();
-  presetCommands.set ("list", {
-    synopsis: "",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("list the available presets");
-        next();
-      },
-    ],
-    route: [
-      EXEC.noMoreParams,
-      function listPresets(req, res) {
-        const output = res.output;
-        for (const datatype of ["discrete", "continuous"]) {
-          output.write (`${UTIL.toTitleCase(datatype)} presets:`);
-          output.write();
-          output.indent();
-          for (const preset of presetPalettes.get(datatype)) {
-            output.write (`${preset.name}: ${preset.colors.length} colors.`);
-          }
-          output.unindent();
-          output.write();
-        }
-      }
-    ]
-  });
-  presetCommands.set ("set-colors", {
-    synopsis: "datatype name color1 color2...",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("set the colors on a new or existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-      EXEC.helpColorValue,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.reqColorArray,
-      function (req, res) {
-        if (req.colors.length < 2) {
-          throw `${req.command} ${req.subcommand}: Not enough parameters. At least two colors are required.`;
-        }
-        return setPresetColors(req.datatype, req.name, req.colors, res.output);
-      }
-    ]
-  });
-  presetCommands.set ("set-missing", {
-    synopsis: "datatype name color",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("set the missing color on an existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-      EXEC.helpColorValue,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.reqColor,
-      EXEC.noMoreParams,
-      function (req, res) {
-        const preset = getPreset (req.datatype, req.name, res.output);
-        if (preset) {
-          preset.missing = req.color;
-          res.output.write(`Replaced missing color in ${req.datatype} preset '${req.name}'`);
-        }
-      }
-    ]
-  });
-  presetCommands.set ("show", {
-    synopsis: "datatype name",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("show an existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        return showPreset(req.datatype, req.name, res.output);
-      }
-    ]
-  });
-  presetCommands.set ("remove", {
-    synopsis: "datatype name",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("remove an existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        return removePreset(req.datatype, req.name, res.output);
-      }
-    ]
-  });
-  presetCommands.set ("get-colors", {
-    synopsis: "datatype name",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("get the colors of an existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        const preset = getPreset (req.datatype, req.name, res.output);
-        res.value = preset ? preset.colors : null;
-      }
-    ]
-  });
-  presetCommands.set ("get-missing", {
-    synopsis: "datatype name",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write("get the missing color of an existing preset");
-        next();
-      },
-      helpPresetName,
-      EXEC.helpDataType,
-    ],
-    route: [
-      EXEC.reqDataType,
-      EXEC.genRequired("name"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        const preset = getPreset (req.datatype, req.name, res.output);
-        res.value = preset ? preset.missing : null;
-      }
-    ]
-  });
-
-  const helper = [
-    EXEC.genSubCommandHelp (presetCommands),
-    helpPresetName,
-    EXEC.helpDataType,
-    EXEC.helpColorValue,
+  // The command engine always provides an output facade, even with no sink.
+  // Keep palette lookup independent of output, and preserve legacy null on
+  // missing getter results while reporting one structured error.
+  const readOnly = { readOnly: true, changesViewerState: false, emitsEvents: [] };
+  const changesPalettes = { readOnly: false, changesViewerState: true, emitsEvents: [] };
+  const types = ["discrete", "continuous"];
+  const colorSchema = { type: "string", minLength: 7, maxLength: 7, pattern: "^#[0-9A-Fa-f]{6}$" };
+  const colorArray = { type: "array", items: colorSchema };
+  const presetFields = [
+    {
+      name: "datatype", metavar: "datatype", required: true,
+      schema: { type: "string", enum: types }, description: "Discrete or continuous (unambiguous prefixes accepted).",
+    },
+    {
+      name: "name", metavar: "name", required: true,
+      schema: { type: "string", minLength: 1 }, description: "The exact, non-empty palette preset name.",
+    },
   ];
 
-  function helpPresetName (req, res, next) {
-    res.output.write();
-    res.output.write("Name is the name of a color preset.");
-    next();
+  function presetRoute(subCommand, {
+    description, result = null, sideEffects = readOnly, fields = [], requiresPreset = true, examples = [], execute,
+  }) {
+    const specs = subCommand === "list" ? [] : [...presetFields, ...fields];
+    const names = new Set(specs.map(spec => spec.name));
+    EXEC.registerRoute("preset", {
+      acceptLegacyTokens: true,
+      groupDescription: "Inspect or edit the viewer's color palette presets.",
+      metadata: {
+        description, result, sideEffects, examples,
+        arguments: specs.map(spec => spec.name === "datatype" ? EXEC.withPrefixEnum(spec) : spec),
+        preconditions: requiresPreset ? ["The named preset exists in the specified datatype."] : [],
+        errors: requiresPreset ? ["INVALID_ARGUMENTS", "UNKNOWN_PRESET"] : ["INVALID_ARGUMENTS"],
+      },
+      parse(tokens) {
+        const args = {};
+        if (specs.length && tokens[0] === "--") tokens.shift();
+        for (const spec of specs) {
+          if (!tokens.length) break;
+          args[spec.name] = spec.variadic ? tokens.splice(0) : tokens.shift();
+        }
+        if (tokens.length) invalid("Unexpected preset command arguments.");
+        return args;
+      },
+      middleware: [args => {
+        if (Object.keys(args).some(key => !names.has(key))) invalid("Unexpected preset command arguments.");
+        for (const name of names) {
+          if (!Object.hasOwn(args, name)) invalid(`Missing ${name}.`);
+        }
+        if (specs.length) {
+          if (typeof args.datatype !== "string") invalid("Expected a datatype: discrete or continuous.");
+          args.datatype = EXEC.mustMatch(args.datatype, types);
+          if (typeof args.name !== "string" || !args.name.length) invalid("Expected a non-empty preset name.");
+        }
+        if (names.has("color")) validateColor(args.color);
+        if (names.has("colors")) {
+          if (!Array.isArray(args.colors) || args.colors.length < 2) invalid("At least two colors are required.");
+          for (const color of args.colors) validateColor(color);
+        }
+        return args;
+      }],
+      execute,
+    }, subCommand);
   }
 
-  UTIL.registerCommand ("preset", presetCommand, helper);
-
-  function presetCommand(req, res, next) {
-    EXEC.doSubCommand (presetCommands, helper, req, res, next);
+  function invalid(message) {
+    throw new EXEC.CommandError("INVALID_ARGUMENTS", message);
   }
 
-  function getPreset(datatype, name, output) {
-    const presets = presetPalettes.get(datatype);
-    const index = presets.map((p) => p.name).indexOf(name);
-    if (index < 0) {
-      output.error (`${UTIL.toTitleCase(datatype)} preset ${name} does not exist.`);
+  const hexColor = new RegExp(colorSchema.pattern);
+  function validateColor(value) {
+    if (typeof value !== "string" || value.length !== 7 || !hexColor.test(value)) {
+      invalid("Colors must be six-digit hex strings, for example #ff0000.");
+    }
+  }
+
+  function unknownPreset(datatype, name) {
+    return new EXEC.CommandError("UNKNOWN_PRESET", `${UTIL.toTitleCase(datatype)} preset ${name} does not exist.`);
+  }
+
+  function findPreset(datatype, name) {
+    return presetPalettes.get(datatype).find(preset => preset.name === name);
+  }
+
+  function requirePreset(datatype, name) {
+    const preset = findPreset(datatype, name);
+    if (!preset) throw unknownPreset(datatype, name);
+    return preset;
+  }
+
+  presetRoute("list", {
+    description: "Print the available color presets and their color counts.",
+    requiresPreset: false,
+    execute(_args, output) {
+      for (const datatype of types) {
+        output.write(`${UTIL.toTitleCase(datatype)} presets:`);
+        output.write();
+        output.indent();
+        for (const preset of presetPalettes.get(datatype)) output.write(`${preset.name}: ${preset.colors.length} colors.`);
+        output.unindent();
+        output.write();
+      }
+    },
+  });
+
+  presetRoute("show", {
+    description: "Print a preset's colors and missing color.",
+    execute({ datatype, name }, output) {
+      const preset = requirePreset(datatype, name);
+      output.write(`${preset.name} (${preset.colors.length} colors):`);
+      output.write(preset.colors.join(", "));
+      output.write(`Missing: ${preset.missing}`);
+    },
+  });
+
+  function getter(readPreset) {
+    return ({ datatype, name }, output) => {
+      const preset = findPreset(datatype, name);
+      if (preset) return readPreset(preset);
+      const error = unknownPreset(datatype, name);
+      output.error(error.message, error.code);
       return null;
-    }
-    return presets[index];
+    };
   }
 
-  function showPreset(datatype, name, output) {
-    const preset = getPreset (datatype, name, output);
-    if (preset) {
-      output.write (`${preset.name} (${preset.colors.length} colors):`);
-      output.write (`${preset.colors.join(', ')}`);
-      output.write (`Missing: ${preset.missing}`);
-    }
-  }
+  presetRoute("get-colors", {
+    description: "Return a copy of an existing preset's colors.",
+    examples: [{
+      text: 'preset get-colors continuous "Blue Red"',
+      arguments: { datatype: "continuous", name: "Blue Red" },
+      precondition: "The built-in Blue Red preset has not been removed.",
+    }],
+    result: colorArray,
+    execute: getter(preset => preset.colors.slice()),
+  });
 
-  function setPresetColors(datatype, name, colors, output) {
-    const presets = presetPalettes.get(datatype);
-    const index = presets.map((p) => p.name).indexOf(name);
-    if (index < 0) {
-      const newPreset = new ColorPreset({ name, colors, missing: "#000000" });
-      presets.push(newPreset);
-      output.write(`Added ${datatype} preset '${name}'`);
-    } else {
-      presets[index].colors = colors;
-      output.write(`Replaced colors in ${datatype} preset '${name}'`);
-    }
-  }
+  presetRoute("get-missing", {
+    description: "Return an existing preset's missing color.",
+    result: colorSchema,
+    execute: getter(preset => preset.missing),
+  });
 
-  function removePreset(datatype, name, output) {
-    const presets = presetPalettes.get(datatype);
-    const index = presets.map((p) => p.name).indexOf(name);
-    if (index < 0) {
-      throw `Unable to remove ${datatype} preset ${name}: no such preset`;
-      return;
-    }
-    presets.splice(index, index + 1);
-    output.write(`Removed ${datatype} preset '${name}'`);
-  }
+  presetRoute("set-colors", {
+    description: "Replace a preset's colors or create an in-memory preset with black as its missing color.",
+    fields: [{
+      name: "colors", metavar: "color", required: true, variadic: true,
+      schema: { ...colorArray, minItems: 2 }, description: "At least two six-digit hex colors (e.g. #ff0000).",
+    }],
+    requiresPreset: false,
+    sideEffects: changesPalettes,
+    execute({ datatype, name, colors }, output) {
+      const preset = findPreset(datatype, name);
+      if (preset) {
+        preset.colors = colors;
+        output.write(`Replaced colors in ${datatype} preset '${name}'`);
+      } else {
+        presetPalettes.get(datatype).push(new ColorPreset({ name, colors, missing: "#000000" }));
+        output.write(`Added ${datatype} preset '${name}'`);
+      }
+    },
+  });
+
+  presetRoute("set-missing", {
+    description: "Replace an existing preset's missing color.",
+    fields: [{
+      name: "color", metavar: "color", required: true,
+      schema: colorSchema, description: "A six-digit hex color (e.g. #ff0000).",
+    }],
+    sideEffects: changesPalettes,
+    execute({ datatype, name, color }, output) {
+      requirePreset(datatype, name).missing = color;
+      output.write(`Replaced missing color in ${datatype} preset '${name}'`);
+    },
+  });
+
+  presetRoute("remove", {
+    description: "Remove a preset. The legacy removal behavior can also remove following presets of the same datatype.",
+    sideEffects: changesPalettes,
+    execute({ datatype, name }, output) {
+      const presets = presetPalettes.get(datatype);
+      const index = presets.findIndex(preset => preset.name === name);
+      if (index < 0) throw unknownPreset(datatype, name);
+      presets.splice(index, index + 1); // Existing multi-delete defect is tracked separately.
+      output.write(`Removed ${datatype} preset '${name}'`);
+    },
+  });
 })();

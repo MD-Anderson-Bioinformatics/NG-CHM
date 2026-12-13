@@ -1621,7 +1621,7 @@
       displayName = key.substring(0, 17) + "...";
     }
     const tr = UHM.setTableRow(prefContents, [
-      "&nbsp;&nbsp;" + displayName,
+      document.createTextNode("\u00a0\u00a0" + displayName),
       UTIL.toTitleCase(axis),
       colShow,
       colHeight
@@ -2759,7 +2759,7 @@
       const colors = colorMap.getColors();
       for (let j = 0; j < thresholds.length; j++) {
         colorScheme.addRow([
-          thresholds[j],
+          document.createTextNode(thresholds[j]),
           createColorInput(getColorPrefId(key, axis, j), colors[j])
         ]);
       }

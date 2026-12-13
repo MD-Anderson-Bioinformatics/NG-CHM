@@ -14,6 +14,8 @@
   const DVW = NgChm.importNS("NgChm.DVW");
   const PANE = NgChm.importNS("NgChm.Pane");
   const SRCHSTATE = NgChm.importNS("NgChm.SRCHSTATE");
+  const UHM = NgChm.importNS("NgChm.UHM");
+  const tileViewsByBuffer = new WeakMap();
 
   // Flags.
   SUM.flagDrawClassBarLabels = false; // Labels are only drawn in NGCHM_GUI_Builder
@@ -521,7 +523,7 @@
     // Render
     if (validator !== SUM.summaryHeatMapValidator[currentDl]) {
       //renderSummaryHeatMap(renderBuffer, SUM.widthScale, SUM.heightScale);
-      renderSummaryHeatMap(renderBuffer, 1, 1);
+      tileViewsByBuffer.set(renderBuffer, renderSummaryHeatMap(renderBuffer, 1, 1));
       if (debug)
         console.log(
           "Rendering summary heatmap finished at " + performance.now(),
@@ -599,6 +601,7 @@
       }
     }
     SUM.avgValue[currentDl] = SUM.avgValue[currentDl] / (numRows * numColumns);
+    return accessWindow;
     if (pos !== renderBuffer.pixels.length) {
       console.error("renderSummaryHeatMap did not end properly", {
         pos,
@@ -610,6 +613,7 @@
   // Draw the summary map render in renderBuffer to the summary map canvas
   // using WebGL.
   function drawHeatMapRenderBuffer(renderBuffer) {
+    UHM.trackTileView(SUM.canvas, tileViewsByBuffer.get(renderBuffer));
     if (SUM.chmElement && SUM.initHeatMapGl()) {
       SUM.mapGlManager.setTextureFromRenderBuffer(renderBuffer);
       SUM.mapGlManager.drawTexture();
@@ -1207,7 +1211,7 @@
     if (itemElem === null) {
       itemElem = document.createElement("Div");
       itemElem.id = itemId;
-      itemElem.innerHTML = boundVal;
+      itemElem.textContent = boundVal;
       itemElem.className = "classLabel";
       if (isRowVal) {
         itemElem.style.fontSize = "9pt";

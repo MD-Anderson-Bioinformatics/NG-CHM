@@ -1,214 +1,169 @@
 /**********************************************************************************
- * SEARCH COMMANDS:  The following functions define commands for searching and selecting.
+ * SEARCH COMMANDS: Commands for searching and selecting labels.
  **********************************************************************************/
 (function () {
   "use strict";
   NgChm.markFile();
 
-  // Import required namespaces.
-  const UTIL = NgChm.importNS("NgChm.UTIL");
   const EXEC = NgChm.importNS("NgChm.EXEC");
+  const UTIL = NgChm.importNS("NgChm.UTIL");
   const SRCH = NgChm.importNS("NgChm.SRCH");
   const MAPREP = NgChm.importNS("NgChm.MAPREP");
   const SRCHSTATE = NgChm.importNS("NgChm.SRCHSTATE");
 
-  const debug = UTIL.getDebugFlag('cmd-search');
-  const searchCommands = new Map();
+  const axes = ["row", "column"];
+  const changesSelection = { readOnly: false, changesViewerState: true, emitsEvents: [] };
+  const indexSchema = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
+  const query = {
+    name: "string", metavar: "string", required: true,
+    schema: { type: "string", minLength: 1 }, description: "The search text.",
+  };
+  function flag(name, option, description) {
+    return { name, option, schema: { type: "boolean" }, description };
+  }
+  const row = flag("rowAxis", "--row", "Limit the search to rows unless --column is also set.");
+  const column = flag("columnAxis", "--column", "Limit the search to columns unless --row is also set.");
 
-  const axes = [ "row", "column" ];
-  searchCommands.set("clear", {
-    synopsis: "[--map name] [axis]",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write(`Clear all search results. If axis is specified,
-          only the search results on that axis will be cleared.`);
-        next();
-      },
-      EXEC.showOptions([
-        EXEC.helpMapOptions,
-      ]),
-    ],
-    route: [
-      EXEC.genGetOptions (EXEC.mapOptions),
-      EXEC.getHeatMap,
-      function (req, res) {
-        if (req.args.length == 0) {
-          SRCH.clearSearchItems("Row");
-          SRCH.clearSearchItems("Column");
-        } else {
-          const axis = EXEC.mustMatch (req.args[0], axes);
-          SRCH.clearSearchItems (UTIL.toTitleCase(axis));
-        }
-        SRCH.redrawSearchResults();
-      }
-    ]
-  });
-
-  const searchOptions = new Map();
-  searchOptions.set("--regex", { field: "regex", args: 0 });
-
-  searchCommands.set("labels", {
-    synopsis: "{--map name|--row|--column|--regex} string",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write(`Search the labels for the specified string. If an axis is specified,
-           only that axis will be searched.
-           If --regex is specified, string will be interpreted as a regular
-           expression. Otherwise, a substring match will be performed.`);
-        next();
-      },
-      EXEC.showOptions([
-        EXEC.helpMapOptions,
-        EXEC.helpAxisOptions,
-        helpRegexOption,
-      ]),
-    ],
-    route: [
-      EXEC.genGetOptions(EXEC.mapOptions, EXEC.axisOptions, searchOptions),
-      EXEC.getHeatMap,
-      EXEC.genRequired("string"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        const options = {
-          axis: "Both",
-          regex: !!req.regex,
-        };
-        if (req["--row"] && !req["--column"]) options.axis = "Row";
-        if (req["--column"] && !req["--row"]) options.axis = "Column";
-        SRCH.searchForLabel(req.string, options);
-        SRCH.redrawSearchResults ();
-      }
-    ]
-  });
-
-  searchCommands.set("covariate", {
-    synopsis: "{--map name|--row|--column} covariate string...",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write(`Search the specified covariate for the specified categories/values.
-           The appropriate axis will be determined automatically, unless there
-           is a covariate with the same name on both axes. If so, --row or
-           --column can be used to specify the required covariate.
-           If multiple search terms are specified, values matching any search
-           term will be selected.`);
-        next();
-      },
-      EXEC.showOptions([
-        EXEC.helpMapOptions,
-        EXEC.helpAxisOptions,
-      ]),
-    ],
-    route: [
-      EXEC.genGetOptions(EXEC.mapOptions, EXEC.axisOptions),
-      EXEC.getHeatMap,
-      EXEC.reqCovariate,
-      EXEC.genRequired("string"),
-      EXEC.noMoreParams,
-      function (req, res) {
-        if (debug) {
-          console.log ("search covariate: ", { covar: req.covar });
-        }
-        let searchResult;
-        if (req.covar.color_map.type == 'discrete') {
-          const classDataValues = req.heatMap.getAxisCovariateData(req.axis)[req.covariateName].values;
-          const currentClassBar = req.heatMap.getAxisCovariateConfig(req.axis)[req.covariateName];
-          searchResult = SRCH.getSelectedDiscreteSelections([req.string], classDataValues);
-        } else {
-          const [ valid, results ] = SRCH.continuousCovarSearch (req.heatMap, req.axis, req.covariateName, req.string);
-          if (valid) {
-            searchResult = results;
-          } else {
-            throw 'search failed';
-          }
-        }
-        if (searchResult) {
-          SRCHSTATE.setAxisSearchResultsVec(UTIL.toTitleCase(req.axis), searchResult);
-        }
-        SRCH.redrawSearchResults ();
-      }
-    ]
-  });
-
-  searchCommands.set("get-selected", {
-    synopsis: "[--map name] axis",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write(`Return the indices (0-based) of the selected labels on the specified axis.`),
-        next();
-      },
-      EXEC.showOptions([
-        EXEC.helpMapOptions,
-      ]),
-    ],
-    route: [
-      EXEC.genGetOptions(EXEC.mapOptions),
-      EXEC.getHeatMap,
-      EXEC.reqAxis,
-      EXEC.noMoreParams,
-      function (req, res) {
-        res.value = SRCHSTATE.getAxisSearchResults(req.axis).map(idx => idx-1);
-      }
-    ]
-  });
-
-  searchCommands.set("select", {
-    synopsis: "[--map name] axis index...",
-    helpRoute: [
-      function (req, res, next) {
-        res.output.write (`Set the selected labels on the specified axis by specifying one or more 0-based indices.
-           Every index must be in the range 0 to the number of elements on the axis less one.`),
-        next();
-      },
-      EXEC.showOptions([
-        EXEC.helpMapOptions,
-      ]),
-    ],
-    route: [
-      EXEC.genGetOptions(EXEC.mapOptions),
-      EXEC.getHeatMap,
-      EXEC.reqAxis,
-      function (req, res) {
-        const numLabels = req.heatMap.getNumAxisElements(req.axis,MAPREP.DETAIL_LEVEL);
-        const selected = [];
-        while (req.args.length > 0) {
-          const val = parseInt(req.args[0]);  // Don't shift now to preserve args[0] for error messages.
-          if (isNaN(val)) {
-            throw `index ${req.args[0]} is not an integer`;
-          }
-          if (val < 0 || val >= numLabels) {
-            throw `index ${req.args[0]} is not in the range 0 .. ${numLabels-1}`;
-          }
-          req.args.shift(); // Okay to move past args[0] now.
-          selected.push (val+1);  // SRCH module uses 1-based indices.
-        }
-        if (selected.length == 0) {
-          throw `no indices were specified`;
-        }
-        SRCH.clearSearchItems(req.axis);
-        SRCH.setAxisSearchResultsVec(req.axis, selected);
-        SRCH.redrawSearchResults();
-      }
-    ]
-  });
-
-  const helper = [
-    EXEC.genSubCommandHelp (searchCommands),
-    EXEC.showOptions([
-      EXEC.helpMapOptions,
-      EXEC.helpAxisOptions,
-      helpRegexOption,
-    ]),
-  ];
-
-  function helpRegexOption (req, res, next) {
-    res.output.write(`--regex    : interpret string as a regular expression.`);
-    next();
+  // Selection storage is still viewer-wide. A named map is resolved as before;
+  // only commands that already use that map's data (select/covariate) do so here.
+  function searchRoute(route) {
+    EXEC.registerMapRoute("search", {
+      groupDescription: "Search heatmap labels or covariates and manage the viewer selection.",
+      ...route,
+    });
   }
 
-  UTIL.registerCommand ("search", searchCommand, helper);
+  searchRoute({
+    subCommand: "clear",
+    description: "Clear the viewer's selection on one axis, or both axes by default.",
+    parameters: [{
+      name: "axis", metavar: "axis", schema: { type: "string", enum: [...axes, "both"] },
+      description: "Rows, columns, or both (use row, column, both, or an unambiguous prefix).",
+    }],
+    result: null,
+    sideEffects: changesSelection,
+    execute(_map, { axis = "both" }) {
+      for (const name of axis === "both" ? axes : [axis]) SRCH.clearSearchItems(UTIL.toTitleCase(name));
+      SRCH.redrawSearchResults();
+    },
+  });
 
-  function searchCommand(req, res, next) {
-    EXEC.doSubCommand (searchCommands, helper, req, res, next);
-  }
+  searchRoute({
+    subCommand: "labels",
+    description: "Search visible labels in the active viewer, matching whole labels case-insensitively by default. With neither or both axis flags, search both axes; --map does not change the search target.",
+    parameters: [row, column, flag("regex", "--regex", "Interpret the entire search text as one case-insensitive regular expression."), query],
+    result: null,
+    sideEffects: { ...changesSelection, emitsEvents: ["makeHiLite"] },
+    errors: ["INVALID_SEARCH"],
+    normalize(args) {
+      if (args.regex) {
+        try {
+          new RegExp(args.string, "i");
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw new EXEC.CommandError("INVALID_SEARCH", "Invalid label search regular expression.");
+        }
+      }
+      return args;
+    },
+    execute(_map, { rowAxis = false, columnAxis = false, regex = false, string }) {
+      const axis = rowAxis === columnAxis ? "Both" : rowAxis ? "Row" : "Column";
+      const pattern = regex ? new RegExp(string, "i") : null;
+      const literal = regex ? null : string.toUpperCase();
+      SRCH.searchLabels(axis, label => pattern ? pattern.test(label) : label.toUpperCase() === literal);
+      SRCH.redrawSearchResults();
+    },
+  });
 
+  searchRoute({
+    subCommand: "covariate",
+    description: "Add selections matching one category or continuous search expression in the specified heatmap. Selections remain viewer-wide.",
+    preconditions: ["The covariate exists on exactly one axis; --row and --column do not disambiguate it."],
+    parameters: [
+      { ...row, description: "Accepted for compatibility; does not disambiguate covariates." },
+      { ...column, description: "Accepted for compatibility; does not disambiguate covariates." },
+      {
+        name: "covariateName", metavar: "covariate", required: true,
+        schema: { type: "string", minLength: 1 }, description: "A covariate name found on exactly one axis.",
+      },
+      { ...query, description: "One discrete category or one continuous search expression." },
+    ],
+    result: null,
+    sideEffects: changesSelection,
+    errors: ["UNKNOWN_COVARIATE", "AMBIGUOUS_COVARIATE", "INVALID_SEARCH"],
+    execute(map, { covariateName, string }) {
+      const matches = axes.flatMap(axis => {
+        const config = map.getAxisCovariateConfig(axis);
+        return Object.hasOwn(config, covariateName) ? [[axis, config[covariateName]]] : [];
+      });
+      if (!matches.length) throw new EXEC.CommandError("UNKNOWN_COVARIATE", `Unknown covariate: ${covariateName}.`);
+      if (matches.length > 1) throw new EXEC.CommandError("AMBIGUOUS_COVARIATE", `Covariate ${covariateName} exists on both axes.`);
+      const [[axis, covariate]] = matches;
+      let indices;
+      if (covariate.color_map.type === "discrete") {
+        indices = SRCH.getSelectedDiscreteSelections([string], map.getAxisCovariateData(axis)[covariateName].values);
+      } else {
+        const [valid, results] = SRCH.continuousCovarSearch(map, axis, covariateName, string);
+        if (!valid) throw new EXEC.CommandError("INVALID_SEARCH", `Invalid continuous search for ${covariateName}.`);
+        indices = results;
+      }
+      SRCH.setAxisSearchResultsVec(axis, indices);
+      SRCH.redrawSearchResults();
+    },
+  });
+
+  searchRoute({
+    subCommand: "get-selected",
+    axis: true,
+    description: "Return the zero-based indices of the viewer's selected labels on one axis.",
+    result: { type: "array", items: { type: "integer", minimum: 0 } },
+    sideEffects: { readOnly: true, changesViewerState: false, emitsEvents: [] },
+    execute(_map, { axis }) {
+      return SRCHSTATE.getAxisSearchResults(axis).map(index => index - 1);
+    },
+  });
+
+  searchRoute({
+    subCommand: "select",
+    axis: true,
+    description: "Replace the viewer-wide selection on one axis. Indices are zero-based and checked against the specified heatmap. Gaps are not selectable.",
+    preconditions: ["Each supplied index is smaller than the selected heatmap's axis length."],
+    parameters: [{
+      name: "indices", metavar: "index", required: true, variadic: true,
+      schema: { type: "array", minItems: 1, items: { anyOf: [indexSchema, { type: "string", pattern: "^[0-9]+$" }] } },
+      description: "One or more non-negative safe integers or decimal strings. Each must be smaller than the axis length.",
+    }],
+    result: null,
+    sideEffects: changesSelection,
+    errors: ["INDEX_OUT_OF_RANGE"],
+    examples: [{
+      text: "search select row 0",
+      arguments: { axis: "row", indices: [0] },
+      precondition: "Use a disposable viewer whose first row is not a structural gap.",
+    }],
+    normalize(args) {
+      if (!Array.isArray(args.indices) || !args.indices.length) {
+        throw new EXEC.CommandError("INVALID_ARGUMENTS", "Expected a non-empty array of indices.");
+      }
+      args.indices = Array.from(args.indices, value => {
+        const number = typeof value === "string" && /^[0-9]+$/.test(value) ? Number(value) : value;
+        if (!Number.isSafeInteger(number) || number < 0) {
+          throw new EXEC.CommandError("INVALID_ARGUMENTS", "Indices must be non-negative safe integers or decimal strings.");
+        }
+        return number === 0 ? 0 : number;
+      });
+      return args;
+    },
+    execute(map, { axis, indices }) {
+      const length = map.getNumAxisElements(axis, MAPREP.DETAIL_LEVEL);
+      const invalid = indices.find(index => index >= length);
+      if (invalid !== undefined) {
+        throw new EXEC.CommandError("INDEX_OUT_OF_RANGE", `Index ${invalid} is outside the ${axis} axis (length ${length}).`);
+      }
+      const title = UTIL.toTitleCase(axis);
+      SRCH.clearSearchItems(title);
+      SRCH.setAxisSearchResultsVec(title, indices.map(index => index + 1));
+      SRCH.redrawSearchResults();
+    },
+  });
 })();

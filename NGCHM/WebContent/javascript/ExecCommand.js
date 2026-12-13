@@ -8,101 +8,352 @@
   const UTIL = NgChm.importNS("NgChm.UTIL");
   const PARSER = NgChm.importNS("NgChm.Parser");
 
-  EXEC.runCommand = function runCommand (commandText, output, showResult = true) {
-    try {
-      const args = PARSER.parseCommand(commandText);
-      return EXEC.execCommand (args, output, showResult);
-    } catch (error) {
-      if (error instanceof Error) {
-        console.error(error);
-      }
-      output.error(error);
+  class CommandError extends Error {
+    constructor(code, message, { showUsage = false } = {}) {
+      super(message);
+      this.code = code;
+      this.showUsage = showUsage;
     }
+  }
+  EXEC.CommandError = CommandError;
+
+  // New-style routes separate input-only middleware from execution. Keep both
+  // kinds of command in the same registry so help can see both during migration.
+  EXEC.registerRoute = function registerRoute(command, {
+    parse = noArguments, middleware = [], execute, help, metadata, groupDescription, acceptLegacyTokens = false,
+  }, subCommand = "") {
+    if (!isSelector(command) || (subCommand !== "" && !isSelector(subCommand))) {
+      throw new TypeError("A route needs a non-empty command name and valid subcommand selector.");
+    }
+    const contract = metadata === undefined ? undefined : structuredClone(metadata);
+    const aliases = contract?.aliases ?? [];
+    if (!Array.isArray(aliases) || aliases.some(alias => !subCommand || !isSelector(alias)) ||
+        new Set([subCommand, ...aliases]).size !== aliases.length + 1) {
+      throw new TypeError("Invalid route aliases.");
+    }
+    const registered = UTIL.getCommand(command);
+    if (registered && (!registered.routes || registered.routes.has("") || !subCommand ||
+        [subCommand, ...aliases].some(name => registered.routes.has(name)))) {
+      throw new Error(`Duplicate or conflicting command route: ${command} ${subCommand}`.trim());
+    }
+    const validators = [...middleware];
+    if (![parse, execute, ...validators, ...(help === undefined ? [] : [help])].every(isSyncFunction)) {
+      throw new TypeError("Route parsing, middleware, execution and help must be synchronous functions.");
+    }
+    const entry = registered || { routes: new Map() };
+    const route = { subCommand, parse, middleware: validators, execute, help, contract };
+    for (const name of [subCommand, ...aliases]) entry.routes.set(name, route);
+    if (!registered && groupDescription) entry.description = groupDescription;
+    if (acceptLegacyTokens) entry.acceptLegacyTokens = true;
+    if (!registered) UTIL.cmdRegistry.set(command, entry);
   };
 
-  // Export FUNCTION EXEC.execCommand (args, output) - Executes the
-  // command specified by args. Trace and errors are output to the
-  // output. If showResult is true, the result returned by the
-  // command is also written to the output.
-  EXEC.execCommand = function execCommand(args, output, showResult = true) {
-    if (args.length == 0) {
-      return;
-    }
-    const cmd = UTIL.getCommand(args[0]);
-    if (!cmd) {
-      execMiddleWare ([
-        unknownCommand
-      ], args, output);
-      return;
-    } else if (UTIL.isCommand(cmd)) {
-      if (false && args[args.length - 1] == "--help") {
-        execMiddleWare ([ setSubCommand, cmd.help ], args.slice(0, args.length-1), output);
-        return;
-      } else {
-        const result = execMiddleWare (cmd.route, args, output);
-        if (showResult && typeof result != "undefined") {
-          writeResult (result, output);
-        }
-        return result;
-      }
-    } else {
-      console.warn ('EXEC.execCommand: cmd is not a Command object', { args, cmd });
-      if (args[args.length - 1] == "--help") {
-        cmd.showHelp(args.slice(0, args.length - 1), output);
-        return;
-      } else {
-        const result = cmd(args, output);
-        if (showResult && typeof result != "undefined") {
-          writeResult (result, output);
-        }
-        return result;
+  // Legacy commands and undocumented extension routes do not have contracts.
+  EXEC.getRouteMetadata = function getRouteMetadata(command, includedRoutes) {
+    const entry = UTIL.getCommand(command);
+    if (!entry?.routes) return undefined;
+    const describes = route => (includedRoutes === undefined || includedRoutes.has(route)) && route.contract;
+    const standalone = entry.routes.get("");
+    if (standalone) return describes(standalone) ? { ...describeRoute(command, standalone), command } : undefined;
+    const subCommands = [];
+    for (const [name, route] of entry.routes) {
+      if (name === route.subCommand && describes(route)) {
+        subCommands.push({ ...describeRoute(command, route), subCommand: name });
       }
     }
-    // Helper functions.
-    function setSubCommand (req, res, next) {
-      if (args.length > 0) {
-       req.subcommand = req.args.shift();
-      }
-      next();
-    }
-    function writeResult (result, output) {
-      output.write("Result:");
-      for (const line of JSON.stringify(result,null,2).split("\n")) {
-        output.write(line);
-      }
-    }
+    if (subCommands.length) return { command, description: groupDescription(command, entry), subCommands };
   };
 
-  function unknownCommand(req, res, next) {
-    const output = res.output;
-    output.error(`Unknown command: ${req.command}`);
-    output.write();
-    next(UTIL.writeKnownCommands);
+  function groupDescription(command, entry) {
+    return entry.description ?? `Subcommands for ${command}.`;
   }
 
-  function execMiddleWare(route, args, output) {
-    const req = {};
-    req.command = args[0];
-    req.args = args.slice(1);
-    const res = {};
-    res.output = output;
+  function describeRoute(command, route) {
+    const contract = structuredClone(route.contract);
+    const selector = route.subCommand ? { subCommand: route.subCommand } : {};
+    return {
+      ...contract,
+      usage: routeUsage(command, route),
+      examples: (contract.examples ?? []).map(({ text, arguments: args, precondition }) => ({
+        text,
+        tokens: PARSER.parseCommand(text),
+        object: { command, arguments: { ...args, ...selector } },
+        ...(precondition ? { precondition } : {}),
+      })),
+    };
+  }
 
-    next(Array.isArray(route) ? route.flat() : [route], 0);
+  // Synchronous engine. The envelope is separate from the legacy raw result.
+  EXEC.execCommand = function execCommand(input, options = {}) {
+    const response = { input: {}, result: undefined, status: "error" };
+    let sink = commandOutput(null, response);
+    let output, showResult, parseOnly;
+    try {
+      ({ output, showResult, parseOnly } = executionOptions(options));
+      if (!parseOnly && output) sink = commandOutput(output, response);
+      let { command, tokens, arguments: inputArgs } = normalizeInput(input);
+      let entry = UTIL.getCommand(command);
+      if (!entry) throw new CommandError("UNKNOWN_COMMAND", `Unknown command: ${command}`);
+      if (entry.acceptLegacyTokens && !tokens && Object.hasOwn(inputArgs, "tokens")) {
+        tokens = readLegacyTokens(inputArgs);
+      }
+      if (entry.routes && tokens && command !== "help") {
+        const grouped = !entry.routes.has("");
+        const groupHelp = grouped && tokens[0] === "--help";
+        const subCommand = grouped && !groupHelp ? tokens[0] : "";
+        // An explicitly empty or malformed selector is not a group-help request.
+        if ((!grouped || groupHelp || isSelector(subCommand)) &&
+            requestsRouteHelp(tokens, entry.routes.get(subCommand), subCommand ? 1 : 0, grouped)) {
+          tokens = subCommand ? [command, subCommand] : [command];
+          command = "help";
+          entry = UTIL.getCommand(command);
+        }
+      }
+      const helpTarget = command === "help" && tokens?.length ? UTIL.getCommand(tokens[0]) : null;
+      if (helpTarget && !helpTarget.routes) {
+        // Legacy help owns the entire token list and can supply a raw result.
+        response.input.inputJSON = { command, arguments: { tokens } };
+        if (!parseOnly) response.result = executeLegacy({ route: helpTarget.help }, tokens[0], tokens, sink);
+      } else if (entry.routes) {
+        const { route, subCommand, args } = prepareRoute(entry.routes, command, tokens, inputArgs);
+        const canonicalArgs = structuredClone(args);
+        response.input.inputJSON = { command, arguments: subCommand ? { ...canonicalArgs, subCommand } : canonicalArgs };
+        if (!parseOnly) response.result = callSynchronous(route.execute, args, sink);
+      } else {
+        tokens = tokens || readLegacyTokens(inputArgs);
+        response.input.inputJSON = { command, arguments: { tokens } };
+        if (parseOnly) {
+          checkLegacySelector(command, entry.subCommands, tokens);
+        } else {
+          response.result = executeLegacy(entry, command, tokens, sink);
+        }
+      }
+      if (!parseOnly && output && showResult && response.result !== undefined) writeResult(response.result, sink);
+    } catch (error) {
+      const failure = commandFailure(error);
+      sink.error(failure.message, failure.code);
+      if (!parseOnly && output && error instanceof CommandError && error.usage) {
+        sink.write(`Usage: ${error.usage}`);
+      }
+      if (!parseOnly && output && failure.code === "UNKNOWN_COMMAND") writeKnownCommands(sink);
+    } finally {
+      if (sink.close() && !response.error) {
+        response.error = { code: "OUTPUT_ERROR", message: "Command output failed." };
+      }
+    }
+    response.status = response.error ? "error" : parseOnly ? "parsed" : "success";
+    return response;
+  };
+
+  function executionOptions(options) {
+    if (!isRecord(options)) throw new CommandError("INVALID_OPTIONS", "Expected a command options object.");
+    const { output = null, showResult = true, parseOnly = false } = options;
+    if (typeof parseOnly !== "boolean" || typeof showResult !== "boolean") {
+      throw new CommandError("INVALID_OPTIONS", "parseOnly and showResult must be booleans.");
+    }
+    if (!parseOnly && output !== null && !["write", "error", "indent", "unindent"].every(key => typeof output?.[key] === "function")) {
+      throw new CommandError("INVALID_OPTIONS", "Expected a command output sink.");
+    }
+    return { output, showResult, parseOnly };
+  }
+
+  // Options with a metavar take one value. Skip it even when it looks
+  // like help flags or the end-of-options marker.
+  function requestsRouteHelp(tokens, route, firstArgument, grouped) {
+    const args = route?.contract?.arguments ?? [];
+    for (let i = firstArgument; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token === "--") return false;
+      if (args.some(arg => arg.option === token && arg.metavar)) {
+        i++;
+      } else if (token === "--help" && (i === tokens.length - 1 || (grouped && i === firstArgument))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // Internal syntax check for adapters that gate dispatch before route parsing.
+  EXEC.requestsRouteHelp = requestsRouteHelp;
+
+  function prepareRoute(routes, command, tokens, inputArgs) {
+    const grouped = !routes.has("");
+    const subCommand = grouped ? (tokens ? tokens.shift() : inputArgs.subCommand) : "";
+    if (grouped && !isSelector(subCommand)) {
+      throw new CommandError("INVALID_ARGUMENTS", `${command}: a subcommand is required.`);
+    }
+    const route = routes.get(subCommand);
+    if (!route) throw new CommandError("UNKNOWN_SUBCOMMAND", `${command} ${subCommand}: unknown subcommand.`);
+    let args = tokens ? requireArguments(callSynchronous(route.parse, tokens)) : inputArgs;
+    if (!tokens && grouped) delete args.subCommand;
+    if (route.parse === noArguments && route.middleware.length === 0) noArguments(Object.keys(args));
+    try {
+      for (const validate of route.middleware) args = requireArguments(callSynchronous(validate, args));
+    } catch (error) {
+      if (error instanceof CommandError && error.showUsage) error.usage = routeUsage(command, route);
+      throw error;
+    }
+    return { route, subCommand: route.subCommand, args };
+  }
+
+  // Temporary bridge: unmigrated commands use their existing positional syntax,
+  // including the subcommand token. Their middleware may mix validation with
+  // execution, so parseOnly checks the selector but never enters that pipeline.
+  function readLegacyTokens(args) {
+    if (Object.keys(args).length === 0) return [];
+    if (Object.keys(args).length !== 1 || !Object.hasOwn(args, "tokens") ||
+        !Array.isArray(args.tokens) || ![...args.tokens].every(token => typeof token === "string")) {
+      throw new CommandError("INVALID_ARGUMENTS", "Legacy commands expect arguments.tokens to be an array of strings.");
+    }
+    return args.tokens;
+  }
+
+  function checkLegacySelector(command, subCommands, tokens) {
+    if (!subCommands || tokens[0] === "--help") return;
+    if (!isSelector(tokens[0]) || tokens[0].startsWith("--")) {
+      throw new CommandError("INVALID_ARGUMENTS", `${command}: a subcommand is required.`);
+    }
+    if (!subCommands.has(tokens[0])) {
+      throw new CommandError("UNKNOWN_SUBCOMMAND", `${command} ${tokens[0]}: unknown subcommand.`);
+    }
+  }
+
+  function commandFailure(error) {
+    if (error instanceof CommandError) return { code: error.code, message: error.message };
+    if (typeof error === "string") return { code: "INVALID_ARGUMENTS", message: error };
+    return { code: "EXECUTION_ERROR", message: "Command execution failed." };
+  }
+
+  function commandOutput(output, response) {
+    let depth = 0;
+    let failed = false;
+
+    function notify(method, ...args) {
+      try {
+        output?.[method](...args);
+        return true;
+      } catch {
+        failed = true;
+        return false;
+      }
+    }
+
+    function unindent() {
+      if (depth > 0) {
+        depth--;
+        notify("unindent");
+      }
+    }
+
+    return {
+      write(text) { notify("write", text); },
+      error(text, code = "COMMAND_FAILED") {
+        if (!response.error) response.error = { code, message: text };
+        notify("error", text);
+      },
+      indent() { if (notify("indent")) depth++; },
+      unindent,
+      close() {
+        while (depth > 0) unindent();
+        return failed;
+      },
+    };
+  }
+
+  function writeKnownCommands(output) {
+    output.write();
+    UTIL.writeKnownCommands({}, { output });
+  }
+
+  function writeResult(result, output) {
+    const text = JSON.stringify(result, null, 2);
+    if (text === undefined) return;
+    output.write("Result:");
+    for (const line of text.split("\n")) output.write(line);
+  }
+
+  function normalizeInput(input) {
+    if (typeof input === "string" || Array.isArray(input)) {
+      let tokens;
+      try {
+        tokens = typeof input === "string" ? PARSER.parseCommand(input) : [...input];
+      } catch (error) {
+        throw new CommandError("PARSE_ERROR", error instanceof Error ? error.message : String(error));
+      }
+      const command = requireCommand(tokens.shift());
+      if (!tokens.every(token => typeof token === "string")) {
+        throw new CommandError("INVALID_ARGUMENTS", "Command tokens must be strings.");
+      }
+      return { command, tokens };
+    }
+    const command = requireCommand(isRecord(input) && Object.hasOwn(input, "command") && input.command);
+    let args = {};
+    if (Object.hasOwn(input, "arguments")) {
+      const supplied = requireArguments(input.arguments);
+      try {
+        args = structuredClone(supplied);
+      } catch {
+        throw new CommandError("INVALID_ARGUMENTS", "Structured command arguments must be cloneable.");
+      }
+    }
+    return { command, arguments: args };
+  }
+
+  function requireCommand(command) {
+    if (!isSelector(command)) throw new CommandError("INVALID_COMMAND", "Expected a command name.");
+    return command;
+  }
+
+  function isSelector(value) {
+    return typeof value === "string" && value.length > 0 && !/\s/.test(value);
+  }
+
+  function isRecord(value) {
+    if (value === null || typeof value !== "object") return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === null || Object.getPrototypeOf(prototype) === null;
+  }
+
+  function requireArguments(args) {
+    if (!isRecord(args)) throw new CommandError("INVALID_ARGUMENTS", "Expected an arguments object.");
+    return args;
+  }
+
+  function noArguments(tokens) {
+    if (tokens.length) throw new CommandError("INVALID_ARGUMENTS", "Unexpected command arguments.");
+    return {};
+  }
+
+  function isSyncFunction(fn) {
+    return typeof fn === "function" && Object.prototype.toString.call(fn) === "[object Function]";
+  }
+
+  function callSynchronous(fn, ...args) {
+    const value = fn(...args);
+    if (value != null && typeof value.then === "function") {
+      Promise.resolve(value).catch(() => {});
+      throw new CommandError("ASYNC_UNSUPPORTED", "Command routes must finish synchronously.");
+    }
+    return value;
+  }
+
+  // Raw-value compatibility for linkouts and callers of the previous text runner.
+  EXEC.runCommand = function runCommand(input, output, showResult = true) {
+    if ((typeof input === "string" && input.trim() === "") || (Array.isArray(input) && input.length === 0)) return;
+    return EXEC.execCommand(input, { output, showResult: Boolean(showResult) }).result;
+  };
+
+  function executeLegacy(entry, command, tokens, output) {
+    const req = { command, args: [...tokens] };
+    const res = { output };
+    next(entry.route, 0);
     return res.value;
 
-    function next(route, index) {
-      if (index < route.length) {
-        if (typeof route[index] != "function") {
-          throw new Error ("non-function in route");
-        }
-        route[index](req, res, (rr) => {
-          if (rr) {
-            // Execute the first item in route passed to next.
-            next(Array.isArray(rr) ? rr : [rr], 0);
-          } else {
-            // Execute the next item in the current route.
-            next(route, index + 1);
-          }
+    function next(middleware, index) {
+      if (index === 0) middleware = Array.isArray(middleware) ? middleware.flat(Infinity) : [middleware];
+      if (index < middleware.length) {
+        callSynchronous(middleware[index], req, res, (replacement) => {
+          if (replacement) next(replacement, 0);
+          else next(middleware, index + 1);
         });
       }
     }
@@ -122,7 +373,7 @@
       }
       req.subcommand = req.args.shift();
       if (!subCommands.has(req.subcommand)) {
-        throw `unknown subcommand`;
+        throw new CommandError("UNKNOWN_SUBCOMMAND", "unknown subcommand");
       }
       if (req.args.length > 0) {
         if (req.args[0] == "--help" || req.args[req.args.length-1] == "--help") {
@@ -131,10 +382,9 @@
       }
       return next(subCommands.get(req.subcommand).route);
     } catch (error) {
-      if (error instanceof Error) {
-        console.error (error);
-      }
-      res.output.error(`${req.command} ${req.subcommand}: ${error}.`);
+      if (typeof error !== "string" && !(error instanceof CommandError)) throw error;
+      const failure = commandFailure(error);
+      res.output.error(`${req.command} ${req.subcommand}: ${failure.message}.`, failure.code);
       return next ([].concat(helpFn).concat(helpOptionHelp));
     }
   };
@@ -260,6 +510,16 @@
     return allowedValues[substrs.indexOf(param)];
   };
 
+  // Publish all inputs accepted by mustMatch without changing its canonical values.
+  EXEC.withPrefixEnum = function withPrefixEnum(spec) {
+    const { type, enum: values, minLength = 0 } = spec.schema;
+    if (type !== "string" || !values) return spec;
+    const prefixes = values.flatMap(value =>
+      Array.from({ length: value.length + 1 }, (_, length) => value.slice(0, length)),
+    ).filter(prefix => prefix.length >= minLength && values.filter(value => value.startsWith(prefix)).length === 1);
+    return { ...spec, schema: { ...spec.schema, enum: prefixes } };
+  };
+
   // Middleware that consumes the next arg and sets req.color to its value.
   EXEC.reqColor = function reqColor(req, res, next) {
     if (req.args.length == 0) {
@@ -323,23 +583,102 @@
     next();
   };
 
-  UTIL.registerCommand ("help", helpCommand, helpCommand);
-
-  function helpCommand(req, res, next) {
-    if (req.args.length > 0) {
-      const cmd = UTIL.getCommand(req.args[0]);
-      req.command = req.args[0];
-      if (cmd) {
-        next(cmd.help);
-      } else {
-        next(unknownCommand);
+  EXEC.registerRoute("help", {
+    acceptLegacyTokens: true,
+    metadata: {
+      description: "List viewer commands or show usage for a command or subcommand. The result and side effects described here apply only to built-in help.",
+      arguments: [
+        { name: "topic", metavar: "command", schema: { type: "string" }, description: "The command to describe." },
+        { name: "leaf", metavar: "subcommand", schema: { type: "string" }, description: "A subcommand or alias within that command." },
+      ],
+      usage: "help [command [subcommand]]",
+      examples: [{ text: "help search labels", arguments: { topic: "search", leaf: "labels" } }],
+      result: null,
+      errors: ["INVALID_ARGUMENTS", "UNKNOWN_COMMAND", "UNKNOWN_SUBCOMMAND"],
+      preconditions: [],
+      sideEffects: { readOnly: true, changesViewerState: false, emitsEvents: [] },
+    },
+    parse(tokens) {
+      if (tokens.at(-1) === "--help") {
+        tokens.pop();
+        if (!tokens.length) tokens.push("help");
       }
-      return;
+      if (tokens.length > 2) noArguments(tokens);
+      const args = {};
+      if (tokens.length) args.topic = tokens[0];
+      if (tokens.length === 2) args.leaf = tokens[1];
+      return args;
+    },
+    middleware: [args => {
+      if (Object.keys(args).some(key => !["topic", "leaf"].includes(key) || !isSelector(args[key])) ||
+          (Object.hasOwn(args, "leaf") && !Object.hasOwn(args, "topic"))) {
+        throw new CommandError("INVALID_ARGUMENTS", "Expected an optional command and its optional subcommand.");
+      }
+      resolveHelpTarget(args);
+      return args;
+    }],
+    execute(args, output) {
+      const target = resolveHelpTarget(args);
+      if (target) return renderHelp(target, output);
+      else {
+        output.write();
+        output.write("Append the --help flag to a command for help specific to that command.");
+        writeKnownCommands(output);
+      }
+    },
+  });
+
+  function resolveHelpTarget({ topic: command, leaf: subCommand }) {
+    if (command === undefined) return null;
+    const entry = UTIL.getCommand(command);
+    if (!entry) throw new CommandError("UNKNOWN_COMMAND", `Unknown command: ${command}`);
+    const route = entry.routes?.get(subCommand || "");
+    if (entry.routes && subCommand && !route) {
+      throw new CommandError("UNKNOWN_SUBCOMMAND", `${command} ${subCommand}: unknown subcommand.`);
     }
-    const output = res.output;
-    output.write();
-    output.write(`Append the --help flag to a command for help specific to that command.`);
-    output.write();
-    next(UTIL.writeKnownCommands);
+    return { command, subCommand, entry, route };
+  }
+
+  function renderHelp({ command, subCommand, entry, route }, output) {
+    if (!entry.routes) {
+      // Explicit help historically passes the topic as both command and first arg.
+      return executeLegacy({ route: entry.help }, command, subCommand ? [command, subCommand] : [command], output);
+    } else if (!route) {
+      output.write(groupDescription(command, entry));
+      output.write("Usage:");
+      for (const [name, registered] of entry.routes) {
+        if (name === registered.subCommand) output.write(routeUsage(command, registered));
+      }
+    } else if (route.help) {
+      callSynchronous(route.help, output);
+    } else {
+      output.write(`Usage: ${routeUsage(command, route)}`);
+      const contract = route.contract;
+      if (contract) {
+        output.write(contract.description);
+        if (contract.aliases?.length) output.write(`Aliases: ${contract.aliases.join(", ")}`);
+        const options = (contract.arguments ?? []).filter(arg => arg.option);
+        if (options.length) {
+          output.write("Options:");
+          for (const arg of options) output.write(`${argumentSyntax(arg)}: ${arg.description}`);
+        }
+        for (const arg of (contract.arguments ?? []).filter(arg => !arg.option)) {
+          output.write(`${arg.metavar}: ${arg.description}`);
+        }
+      }
+    }
+  }
+
+  function routeUsage(command, route) {
+    if (route.contract?.usage) return route.contract.usage;
+    const args = (route.contract?.arguments ?? []).map(arg => {
+      const syntax = argumentSyntax(arg);
+      return arg.required ? syntax : `[${syntax}]`;
+    });
+    return [command, route.subCommand, ...args].filter(Boolean).join(" ");
+  }
+
+  function argumentSyntax(arg) {
+    return [arg.option, arg.metavar, arg.variadic ? "..." : null].filter(Boolean).join(" ");
   }
 })();

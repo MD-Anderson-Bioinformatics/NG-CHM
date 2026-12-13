@@ -35,7 +35,7 @@
   // mouse is hovering over the element and removes it when the mouse moves away.
   //
   // The handler will display and clear tooltips if the mouse hovers over an element long enough.
-  // Add a tooltip to an HTML element by setting the data-tooltip property.
+  // Set data-tooltip-text for literal text or data-tooltip for existing markup.
   (function () {
     document.addEventListener("mouseover", mouseover, { passive: true });
     document.addEventListener("mouseout", mouseout, { passive: true });
@@ -60,7 +60,10 @@
     function mouseover(ev) {
       const tt = findMajorNode(ev.target);
       tt.dataset.hovering = "";
-      if (tt.dataset.tooltip) {
+      if (tt.dataset.tooltipText !== undefined) {
+        const text = tt.dataset.tooltipText;
+        UHM.hlp(tt, UTIL.newTxt(text), text.length * 9, 0);
+      } else if (tt.dataset.tooltip) {
         let text = tt.dataset.tooltip;
         if (tt.disabled && tt.dataset.disabledReason) {
           text += " " + tt.dataset.disabledReason;
@@ -74,6 +77,7 @@
       while (node) {
         if (
           node.tagName.toLowerCase() == "button" ||
+          node.dataset.hasOwnProperty("tooltipText") ||
           node.dataset.hasOwnProperty("tooltip") ||
           node.dataset.hasOwnProperty("title")
         ) {
@@ -139,35 +143,20 @@
     UHM.setTableRow(helpContents, ["&nbsp;Value:", pixelInfo.value]);
     UHM.setTableRow(helpContents, ["&nbsp;Row:", pixelInfo.rowLabel]);
     UHM.setTableRow(helpContents, ["&nbsp;Column:", pixelInfo.colLabel]);
-    if (pixelInfo.rowCovariates.length > 0) {
+    for (const [axis, covariates] of [["Row", pixelInfo.rowCovariates], ["Column", pixelInfo.colCovariates]]) {
+      if (!covariates.length) continue;
       helpContents.insertRow().innerHTML = UHM.formatBlankRow();
       UHM.setTableRow(
         helpContents,
-        ["&nbsp;<u>" + "Row Covariates" + "</u>", "&nbsp;"],
+        [`&nbsp;<u>${axis} Covariates</u>`, "&nbsp;"],
         2,
       );
-      pixelInfo.rowCovariates.forEach((cv) => {
+      covariates.forEach((cv) => {
         const displayName =
           cv.name.length > 20 ? cv.name.substring(0, 20) + "..." : cv.name;
         UHM.setTableRow(helpContents, [
-          "&nbsp;&nbsp;&nbsp;" + displayName + ":" + "</u>",
-          cv.value,
-        ]);
-      });
-    }
-    if (pixelInfo.colCovariates.length > 0) {
-      helpContents.insertRow().innerHTML = UHM.formatBlankRow();
-      UHM.setTableRow(
-        helpContents,
-        ["&nbsp;<u>" + "Column Covariates" + "</u>", "&nbsp;"],
-        2,
-      );
-      pixelInfo.colCovariates.forEach((cv) => {
-        const displayName =
-          cv.name.length > 20 ? cv.name.substring(0, 20) + "..." : cv.name;
-        UHM.setTableRow(helpContents, [
-          "&nbsp;&nbsp;&nbsp;" + displayName + ":" + "</u>",
-          cv.value,
+          document.createTextNode(`\u00a0\u00a0\u00a0${displayName}:`),
+          document.createTextNode(cv.value ?? ""),
         ]);
       });
     }
@@ -179,18 +168,22 @@
    **********************************************************************************/
   UHM.pasteHelpContents = pasteHelpContents;
   function pasteHelpContents() {
-    var el = document.getElementById("helpTable");
-    window
-      .open("", "", "width=500,height=330,resizable=1")
-      .document.write(el.innerText.replace(/(\r\n|\n|\r)/gm, "<br>"));
+    const helpTable = document.getElementById("helpTable");
+    if (!helpTable) return;
+    const popup = window.open("", "", "width=500,height=330,resizable=1");
+    if (!popup) return;
+    const text = popup.document.createElement("pre");
+    text.style.whiteSpace = "pre-wrap";
+    text.style.font = "inherit";
+    text.style.margin = "0";
+    text.textContent = helpTable.innerText;
+    popup.document.body.appendChild(text);
   }
 
   /**********************************************************************************
    * FUNCTION - hlp: The purpose of this function is to generate a
    * pop-up help panel (tooltip) for the specified user interface element.
-   * The popup title, if any, will be obtained from the element's title dataset property.
-   * The popup text will be obtained from the element's intro dataset property,
-   * if it exists, or from the text parameter.
+   * Pass a Text node for literal text. String content retains legacy markup support.
    * Normally the tooltip is displayed just below the top-left corner of the element.
    * If reverse is specified, the tooltip will be positioned width pixels to the
    * left of the default position.
@@ -212,13 +205,13 @@
         return;
       }
       const elemPos = UHM.getElemPosition(element);
-      const title = UTIL.newElement("span.title", {}, [
-        UTIL.newTxt(element.dataset.title || ""),
-      ]);
-      const content = UTIL.newElement("span.intro", {}, [
-        element.dataset.intro || text,
-      ]);
-      const helptext = UTIL.newElement("div#bubbleHelp", {}, [title, content]);
+      const font = UTIL.newElement("font", { size: "2", color: "#0843c1" });
+      if (text instanceof Text) {
+        font.appendChild(text);
+      } else {
+        font.innerHTML = String(text);
+      }
+      const helptext = UTIL.newElement("div#bubbleHelp", {}, UTIL.newElement("b", {}, font));
       if (reverse !== undefined) {
         let popupPosn = elemPos.left - width;
         if (popupPosn < 0) popupPosn = 0;
@@ -227,8 +220,6 @@
         helptext.style.left = elemPos.left + "px";
       }
       helptext.style.top = elemPos.top + 40 + "px";
-      helptext.innerHTML =
-        "<b><font size='2' color='#0843c1'>" + text + "</font></b>";
       helptext.style.display = "inherit";
       bodyElem.appendChild(helptext);
       popupTimeoutId = null;
@@ -474,12 +465,7 @@
     UTIL.hideLoader(false);
     UHM.initMessageBox();
     UHM.setMessageBoxHeader("Requested Heat Map Not Loaded");
-    UHM.setMessageBoxText(
-      "<br>The Heat Map (" +
-        heatMapName +
-        ") that you selected cannot be loaded.<br><br>Reason: " +
-        details,
-    );
+    UHM.getMessageTextBox().textContent = `The Heat Map (${heatMapName}) cannot be loaded. Reason: ${details}`;
     UHM.setMessageBoxButton(
       "cancel",
       { type: "text", text: "Cancel" },
@@ -488,6 +474,124 @@
     );
     UHM.displayMessageBox();
   };
+
+  // Track failures only when requested. Fixed-position notices don't resize
+  // the heat map, and the small badges are attached only to affected views.
+  let tileStatusByMap = new WeakMap();
+  let initialTileChecks = new WeakMap();
+  const tileViews = new Map();
+
+  UHM.resetTileNotices = function () {
+    tileStatusByMap = new WeakMap();
+    initialTileChecks = new WeakMap();
+    tileViews.clear();
+    document.querySelectorAll(".ngchm-tile-notice, .ngchm-tile-view-warning").forEach(element => element.remove());
+  };
+
+  // Thumbnails are prefetched before the restored flick layer is known.
+  // Once the UI chooses it, check the recorded result as well as future replies.
+  UHM.watchInitialThumbnail = function (heatMap) {
+    initialTileChecks.set(heatMap, { layer: heatMap.getCurrentDL(), scheduled: false });
+    checkInitialThumbnail(heatMap);
+  };
+
+  function checkInitialThumbnail(heatMap) {
+    const check = initialTileChecks.get(heatMap);
+    if (!check || check.scheduled || heatMap.getCurrentDL() !== check.layer) return;
+    const key = `${check.layer}.tn.1.1`;
+    if (!tileStatusByMap.get(heatMap)?.problems.has(key)) return;
+    check.scheduled = true;
+    // Let synchronous pane setup and the upgrade notice finish first.
+    setTimeout(() => {
+      if (initialTileChecks.get(heatMap) !== check) return;
+      if (heatMap.getCurrentDL() !== check.layer) {
+        check.scheduled = false;
+        return;
+      }
+      const failure = tileStatusByMap.get(heatMap)?.problems.get(key);
+      if (!failure) {
+        check.scheduled = false;
+        return;
+      }
+      UHM.mapLoadError(heatMap.mapName, failure.problem === "missing"
+        ? "The initial thumbnail tile is missing."
+        : "The initial thumbnail tile could not be loaded.");
+    }, 0);
+  }
+
+  UHM.reportTileProblem = function (heatMap, job, problem) {
+    let status = tileStatusByMap.get(heatMap);
+    if (!status) {
+      const notice = document.createElement("details");
+      notice.className = "ngchm-tile-notice";
+      const title = document.createElement("summary");
+      title.setAttribute("role", "status");
+      const details = document.createElement("div");
+      notice.append(title, details);
+      status = { notice, title, details, problems: new Map() };
+      tileStatusByMap.set(heatMap, status);
+    }
+    const [, row, col] = job.tileName.split(".");
+    status.problems.set(job.tileCacheName, { layer: job.layer, level: job.level, row: +row, col: +col, problem, name: job.tileName });
+    updateTileNotice(heatMap, status);
+    checkInitialThumbnail(heatMap);
+  };
+
+  UHM.resolveTileProblem = function (heatMap, job) {
+    const status = tileStatusByMap.get(heatMap);
+    if (status?.problems.delete(job.tileCacheName)) updateTileNotice(heatMap, status);
+  };
+
+  function updateTileNotice(heatMap, { notice, title, details, problems }) {
+    let missing = 0;
+    const examples = [];
+    for (const tile of problems.values()) {
+      if (tile.problem === "missing") ++missing;
+      if (examples.length < 8) examples.push(`${tile.layer}/${tile.name} (${tile.problem})`);
+    }
+    const unavailable = problems.size - missing;
+    if (problems.size) {
+      const counts = [missing ? `${missing} missing tile${missing === 1 ? "" : "s"}` : "",
+        unavailable ? `${unavailable} tile load failure${unavailable === 1 ? "" : "s"}` : ""].filter(Boolean);
+      title.textContent = `${heatMap.mapName}: ${counts.join(", ")}`;
+      details.textContent = "Some views may show lower resolution or incomplete data. " + examples.join(", ") +
+        (problems.size > examples.length ? ` (and ${problems.size - examples.length} more)` : "");
+      if (!notice.isConnected) document.body.appendChild(notice);
+    } else {
+      notice.remove();
+    }
+    for (const [canvas, view] of tileViews) {
+      if (!canvas.isConnected) tileViews.delete(canvas);
+      else if (view.heatMap === heatMap) updateTileView(canvas, view, problems);
+    }
+  }
+
+  UHM.trackTileView = function (canvas, accessWindow) {
+    if (!canvas?.isConnected || !accessWindow) return;
+    for (const c of tileViews.keys()) if (!c.isConnected) tileViews.delete(c);
+    const view = { heatMap: accessWindow.heatMap, window: accessWindow.tileWindow, badge: tileViews.get(canvas)?.badge };
+    tileViews.set(canvas, view);
+    updateTileView(canvas, view, tileStatusByMap.get(view.heatMap)?.problems);
+  };
+
+  function updateTileView(canvas, view, problems) {
+    let affected = false;
+    if (problems?.size && !view.window.allTilesAvailable()) {
+      for (const tile of problems.values()) {
+        if (view.window.isTileInWindow(tile)) { affected = true; break; }
+      }
+    }
+    if (affected) {
+      if (!view.badge) {
+        view.badge = document.createElement("div");
+        view.badge.className = "ngchm-tile-view-warning";
+        view.badge.textContent = "Tiles unavailable — lower resolution or incomplete data";
+      }
+      if (!view.badge.isConnected) canvas.after(view.badge);
+    } else {
+      view.badge?.remove();
+    }
+  }
 
   /**********************************************************************************
    * FUNCTION - linkoutError: This function displays a linkout error message.
@@ -535,7 +639,12 @@
    * 4. setMessageBoxButton - Configures and places a button on the message box.
    * 5. messageBoxCancel - Closes the message box when a Cancel is requested.
    **********************************************************************************/
-  UHM.initMessageBox = function () {
+  let messageBoxDismiss;
+  UHM.initMessageBox = function (onDismiss) {
+    const previous = messageBoxDismiss;
+    messageBoxDismiss = typeof onDismiss === "function" ? onDismiss : undefined;
+    // A dialog owner can change its own contents without dismissing the operation.
+    if (previous && previous !== messageBoxDismiss) previous();
     UHM.hideMsgBoxProgressBar();
     const msgBox = document.getElementById("msgBox");
     while (msgBox.classList.length > 0) {
@@ -556,13 +665,13 @@
     return messageBox && messageBox.style.display != "none";
   };
 
-  UHM.setMessageBoxHeader = function (headerText) {
+  UHM.setMessageBoxHeader = function (headerText, onClose = UHM.messageBoxCancel) {
     var msgBoxHdr = document.getElementById("msgBoxHdr");
     msgBoxHdr.innerHTML = "<SPAN>" + headerText + "</SPAN>";
     if (msgBoxHdr.querySelector(".closeX")) {
       msgBoxHdr.querySelector(".closeX").remove();
     }
-    msgBoxHdr.appendChild(UHM.createCloseX(UHM.messageBoxCancel));
+    msgBoxHdr.appendChild(UHM.createCloseX(onClose));
   };
 
   UHM.getMessageTextBox = function () {
@@ -674,9 +783,14 @@
   // handler.
   //
   UHM.showMsgBoxProgressBar = showMsgBoxProgressBar;
-  function showMsgBoxProgressBar() {
-    document.getElementById("msgBoxProgressDiv").style.display = "";
-    document.getElementById("msgBoxProgressBar").value = 0;
+  function showMsgBoxProgressBar(indeterminate = false) {
+    const progress = document.getElementById("msgBoxProgressBar");
+    const container = document.getElementById("msgBoxProgressDiv");
+    container.style.display = "";
+    container.style.opacity = "";
+    delete progress.dataset.cancelled;
+    if (indeterminate) progress.removeAttribute("value");
+    else progress.value = 0;
   }
 
   // Hide the message box progress bar.
@@ -711,6 +825,12 @@
 
   UHM.messageBoxCancel = function () {
     UHM.initMessageBox();
+  };
+
+  UHM.closeOwnedMessageBox = function (onDismiss) {
+    if (messageBoxDismiss !== onDismiss) return;
+    messageBoxDismiss = undefined;
+    UHM.messageBoxCancel();
   };
 
   // ******************************

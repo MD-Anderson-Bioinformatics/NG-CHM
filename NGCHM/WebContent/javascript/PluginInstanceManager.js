@@ -14,6 +14,8 @@
   // Every plugin instance is identified by a unique nonce.
   // The following object maps nonces to plugin instances.
   const instances = {};
+  let activeSaveRequest;
+  let lastSaveRequest = 0;
 
   // Class for a plugin instance.
   class PluginInstance {
@@ -59,6 +61,7 @@
     const nonceToRemove =
       elements[0].getElementsByTagName("IFRAME")[0].dataset.nonce;
     delete instances[nonceToRemove];
+    activeSaveRequest?.remove(nonceToRemove);
   };
 
   PIM.getPluginInstanceByName = function getPluginInstanceByName(name) {
@@ -82,22 +85,15 @@
     initializePlugin(nonce, options);
   };
 
-  // Create a new, unique nonce.
-  PIM.getNewNonce = getNewNonce;
-  function getNewNonce() {
-    const ta = new Uint8Array(16);
-    window.crypto.getRandomValues(ta);
-    return Array.from(ta)
-      .map((x) => x.toString(16))
-      .join("");
-  }
+  // Preserve the old export for custom integrations.
+  PIM.getNewNonce = UTIL.getNewNonce;
 
   // Create a new instance of the specified plugin and return the
   // iframe associated with the new instance.  The caller is
   // responsible for inserting the iframe into the correct place
   // in the DOM.
   PIM.createPluginInstance = function createPluginInstance(kind, plugin) {
-    const nonce = getNewNonce();
+    const nonce = UTIL.getNewNonce();
     const isBlob = /^blob:/.test(plugin.src);
     const url = isBlob
       ? plugin.src
@@ -136,6 +132,154 @@
       src.postMessage({ vanodi: msg }, "*");
     } else {
       console.warn("Plugin with nonce " + msg.nonce + " does not exist");
+    }
+  };
+
+  function paneIdFor(instance) {
+    return instance.kind === "panel-plugin" && instance.iframe.isConnected
+      ? instance.iframe.parentElement?.parentElement?.id : undefined;
+  }
+
+  // Confirmed replies stay separate from the live config until the user proceeds.
+  PIM.collectPluginData = function (heatMap, signal, sourceLifetime, { keepOpenAfterTimeout = false, onChange } = {}) {
+    const requestId = String(++lastSaveRequest);
+    const participants = new Map();
+    const liveUpdates = new Map();
+    for (const instance of Object.values(instances)) {
+      const paneId = paneIdFor(instance);
+      if (paneId) participants.set(instance.nonce, { instance, paneId });
+    }
+    let resolveReady;
+    const ready = new Promise(resolve => { resolveReady = resolve; });
+    let timer;
+    let accepting = true;
+    let applied = false;
+    function finish() {
+      if (!accepting) return;
+      accepting = false;
+      clearTimeout(timer);
+      resolveReady();
+    }
+    function isCurrent({ instance, paneId }) {
+      return instances[instance.nonce] === instance && paneIdFor(instance) === paneId;
+    }
+    function finishIfComplete() {
+      if (![...participants.values()].some(entry => isCurrent(entry) && !entry.reply)) finish();
+    }
+    function close() {
+      finish();
+      if (activeSaveRequest === request) activeSaveRequest = undefined;
+      signal.removeEventListener("abort", close);
+      // Untagged data is never part of the confirmed snapshot or fallback copy.
+      // Still retain live updates, using a later version than the export's snapshot.
+      if (!sourceLifetime.aborted && MMGR.getHeatMap() === heatMap) {
+        for (const entry of liveUpdates.values()) {
+          if (!isCurrent(entry)) continue;
+          if (applied && entry.supersededBy) {
+            // Keep the confirmed state as fallback. A distinct earlier message has no
+            // capture timestamp, so do not acknowledge that the live state is clean.
+            if (JSON.stringify(entry.data) !== JSON.stringify(entry.supersededBy.data)) {
+              heatMap.setUnAppliedChanges(true);
+            }
+          } else {
+            storePluginData(heatMap, entry.instance, entry.paneId, entry.data);
+          }
+        }
+      }
+      liveUpdates.clear();
+    }
+    const request = {
+      ready,
+      close,
+      remove(nonce) {
+        participants.delete(nonce);
+        liveUpdates.delete(nonce);
+        finishIfComplete();
+        onChange?.();
+      },
+      rememberLiveUpdate(instance, paneId, data) {
+        liveUpdates.set(instance.nonce, { instance, paneId, data });
+      },
+      receive(instance, msg) {
+        const entry = participants.get(instance.nonce);
+        if (!accepting || MMGR.getHeatMap() !== heatMap || msg.requestId !== requestId ||
+            !entry || !isCurrent(entry) || entry.reply) return;
+        const reply = snapshotPluginData(msg.pluginData);
+        if (!reply) return;
+        entry.reply = reply;
+        const earlierUpdate = liveUpdates.get(instance.nonce);
+        if (earlierUpdate) earlierUpdate.supersededBy = reply;
+        finishIfComplete();
+        onChange?.();
+      },
+      missingPlugins() {
+        return Object.values(instances).filter(instance => {
+          const paneId = paneIdFor(instance);
+          const entry = participants.get(instance.nonce);
+          return paneId && (!entry?.reply || !isCurrent(entry));
+        });
+      },
+      apply() {
+        for (const entry of participants.values()) {
+          if (entry.reply && isCurrent(entry)) {
+            storePluginData(heatMap, entry.instance, entry.paneId, entry.reply.data);
+          }
+        }
+        applied = true;
+      },
+    };
+    activeSaveRequest?.close();
+    if (signal.aborted) {
+      finish();
+      return request;
+    }
+    activeSaveRequest = request;
+    signal.addEventListener("abort", close, { once: true });
+    if (participants.size) {
+      timer = setTimeout(keepOpenAfterTimeout ? resolveReady : finish, 3000);
+      for (const nonce of participants.keys()) {
+        PIM.sendMessageToPlugin({ nonce, op: "requestForPluginData", requestId });
+      }
+    } else {
+      finish();
+    }
+    return request;
+  };
+
+  function snapshotPluginData(data) {
+    try {
+      const json = JSON.stringify(data, function (key, value) {
+        const input = this[key];
+        if (input === null || ["string", "boolean"].includes(typeof input) || Number.isFinite(input) ||
+            Array.isArray(input) || Object.prototype.toString.call(input) === "[object Object]") return value;
+        throw new TypeError("Plugin state must be JSON data");
+      });
+      return { data: JSON.parse(json) };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function storePluginData(heatMap, instance, paneId, data) {
+    heatMap.saveDataFromPluginToMapConfig(paneId, data);
+    instance.dataFromPlugin = data;
+  }
+
+  PIM.receivePluginData = function (instance, msg, source) {
+    const paneId = paneIdFor(instance);
+    if (!paneId || !source || source !== (instance.source || instance.iframe.contentWindow)) return;
+    if (Object.prototype.hasOwnProperty.call(msg, "requestId")) {
+      activeSaveRequest?.receive(instance, msg);
+    } else {
+      // Legacy live updates can still be retained, but never satisfy a save request.
+      const reply = snapshotPluginData(msg.pluginData);
+      if (!reply) return;
+      if (activeSaveRequest) {
+        activeSaveRequest.rememberLiveUpdate(instance, paneId, reply.data);
+        return;
+      }
+      const heatMap = MMGR.getHeatMap();
+      if (MMGR.getArchiveSource(heatMap)) storePluginData(heatMap, instance, paneId, reply.data);
     }
   };
 

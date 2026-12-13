@@ -165,8 +165,10 @@ var linkoutsVersion = "undefined";
     showLinkoutOutput = show;
   };
   linkouts.execCommand = function (args) {
-    return EXEC.execCommand (args, UTIL.consoleOutput, showLinkoutOutput);
+    return EXEC.runCommand (args, UTIL.consoleOutput, showLinkoutOutput);
   };
+  // Structured command response and options, without the legacy console adapter.
+  linkouts.execCommand2 = EXEC.execCommand;
 
   linkouts.addSearchOption = function addSearchOption (searchOption) {
     MMGR.getHeatMap().addSearchOption (searchOption);
@@ -997,13 +999,14 @@ var linkoutsVersion = "undefined";
     var body = table.getElementsByClassName("labelMenuBody")[0];
     var row = body.insertRow();
     var cell = row.insertCell();
+    const heading = document.createElement("b");
     if (type === "multi") {
-      cell.innerHTML = "<b>Linkouts for entire selection:</b>";
+      heading.textContent = "Linkouts for entire selection:";
     } else {
-      let labelVal = heatMap.getVisibleLabel (LNK.selection, axis);
-      labelVal = heatMap.getLabelText(labelVal, axis);
-      cell.innerHTML = "<b>Linkouts for: " + labelVal + "</b>";
+      const labelVal = heatMap.getVisibleLabel(LNK.selection, axis);
+      heading.textContent = "Linkouts for: " + heatMap.getLabelText(labelVal, axis);
     }
+    cell.appendChild(heading);
   };
 
   function addMenuItemToTable (heatMap, axis, table, linkout, addedHeader) {
@@ -1331,7 +1334,7 @@ var linkoutsVersion = "undefined";
 
     function sendDataToBuilder() {
       const debug = false;
-      const nonce = PIM.getNewNonce();
+      const nonce = UTIL.getNewNonce();
       const url = new URL(util.value.replace(/[/]*[A-Za-z0-9-.]*.html*$/, ""));
       const builder = window.open(
         url.href + "/Upload_Matrix.html?adv=Y&nonce=" + nonce,
@@ -3859,12 +3862,12 @@ var linkoutsVersion = "undefined";
   function defineVanodiMessageHandler(op, fn) {
     vanodiMessageHandlers[op] = fn;
   }
-  function processVanodiMessage(instance, msg) {
+  function processVanodiMessage(instance, msg, source) {
     const debug = false;
     const fn = vanodiMessageHandlers[msg.op];
     if (debug)
       console.log({ m: "Processing Vanodi message", instance, msg, fn });
-    if (fn) fn(instance, msg);
+    if (fn) fn(instance, msg, source);
   }
 
   defineVanodiMessageHandler(
@@ -3946,7 +3949,7 @@ var linkoutsVersion = "undefined";
         if (data) {
           PIM.sendMessageToPlugin({ nonce, op: "plot", config, data });
           let dataFromPlugin = paneInfo.dataFromPlugin;
-          if (dataFromPlugin)
+          if (dataFromPlugin !== undefined)
             PIM.sendMessageToPlugin({
               nonce,
               op: "savedPluginData",
@@ -4039,13 +4042,8 @@ var linkoutsVersion = "undefined";
    */
   defineVanodiMessageHandler(
     "sendingPluginData",
-    function vanodiSaveData(instance, msg) {
-      let pluginInstances = PIM.getPluginInstances();
-      pluginInstances[instance.nonce]["dataFromPlugin"] = msg.pluginData;
-      MMGR.getHeatMap().saveDataFromPluginToMapConfig(
-        instance.nonce,
-        pluginInstances[instance.nonce]["dataFromPlugin"],
-      );
+    function vanodiSaveData(instance, msg, source) {
+      PIM.receivePluginData(instance, msg, source);
     },
   );
 
@@ -4184,7 +4182,7 @@ var linkoutsVersion = "undefined";
         }
         const instance = PIM.getPluginInstance(msg.nonce);
         if (instance) {
-          processVanodiMessage(instance, msg);
+          processVanodiMessage(instance, msg, e.source);
         }
       }
     }
