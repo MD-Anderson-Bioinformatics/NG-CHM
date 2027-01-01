@@ -133,7 +133,8 @@
     }
     this.nextHistoryEntry = this.cmdBoxHistory.length;
 
-    EXEC.runCommand(this.cmdText.value, new Output);
+    const output = new Output();
+    if (this.cmdText.value.trim()) EXEC.execCommand(this.cmdText.value, { output });
     this.cmdText.value = "";
   };
 

@@ -8,6 +8,21 @@ This [demo video](https://youtu.be/DuObpGNpDhw) quickly demonstrates the viewer'
 The project [homepage](https://bioinformatics.mdanderson.org/main/NG-CHM-V2:Overview)
 includes additional documentation, introductory videos, and tutorials. 
 
+## Browser requirement
+
+The viewer's command framework requires the browser's native `structuredClone()` API.
+
+| Browser | First version with `structuredClone()` | Released |
+| --- | --- | --- |
+| Firefox | 94 | November 2021 |
+| Chrome | 98 | February 2022 |
+| Microsoft Edge | 98 | February 2022 |
+| Safari (macOS and iOS) | 15.4 | March 2022 |
+
+These are the first versions that provide this API, not minimum supported versions for
+NG-CHM or a commitment to test or support those browser releases. See the
+[Web Platform DX release dates](https://web-platform-dx.github.io/web-features-explorer/features/structured-clone/).
+
 To build image:
 
 ```bash

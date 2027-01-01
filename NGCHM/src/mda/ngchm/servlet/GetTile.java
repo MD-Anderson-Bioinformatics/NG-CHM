@@ -16,9 +16,11 @@
 package mda.ngchm.servlet;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import javax.servlet.ServletException;
 import javax.servlet.ServletOutputStream;
 import javax.servlet.annotation.WebServlet;
@@ -33,54 +35,56 @@ import javax.servlet.http.HttpServletResponse;
 public class GetTile extends HttpServlet {
 
   private static final long serialVersionUID = 1L;
-  private static final String mapLocation = "/NGCHMProto";
+  private final Path mapLocation;
+
+  public GetTile() {
+    this(new File("/NGCHMProto"));
+  }
+
+  GetTile(File mapLocation) {
+    this.mapLocation = mapLocation.toPath();
+  }
+
+  private static boolean isPathComponent(String value) {
+    return value != null && !value.isEmpty() && !value.equals(".") && !value.equals("..")
+      && value.indexOf('/') < 0 && value.indexOf('\\') < 0 && value.indexOf('\0') < 0;
+  }
+
+  private static InputStream openTile(Path directory, String name) throws IOException {
+    try {
+      return Files.newInputStream(directory.resolve(name + ".tile"));
+    } catch (NoSuchFileException absent) {
+      return Files.newInputStream(directory.resolve(name + ".bin"));
+    }
+  }
 
   /**
    * @see HttpServlet#doGet(HttpServletRequest request, HttpServletResponse response)
    */
   protected void doGet(HttpServletRequest request, HttpServletResponse response)
     throws ServletException, IOException {
-    //Set the MIME type of the response stream
-    response.setContentType("application/binary");
-
-    //serve a fixed file, located in the root folder of this web app
-    ServletOutputStream output = response.getOutputStream();
     String map = request.getParameter("map");
     String datalayer = request.getParameter("datalayer");
     String level = request.getParameter("level");
     String tile = request.getParameter("tile");
-    String tileFile =
-      mapLocation +
-      File.separator +
-      map +
-      File.separator +
-      datalayer +
-      File.separator +
-      level +
-      File.separator +
-      tile +
-      ".tile";
-    if (!new File(tileFile).exists()) {
-      tileFile =
-        mapLocation +
-        File.separator +
-        map +
-        File.separator +
-        datalayer +
-        File.separator +
-        level +
-        File.separator +
-        tile +
-        ".bin";
+    if (!isPathComponent(map) || !isPathComponent(datalayer) || !isPathComponent(level) || !isPathComponent(tile)) {
+      response.sendError(HttpServletResponse.SC_BAD_REQUEST);
+      return;
     }
-    InputStream input = new FileInputStream(tileFile);
-    //transfer input stream to output stream, via a buffer
-    byte[] buffer = new byte[65535];
-    int bytesRead;
-    while ((bytesRead = input.read(buffer)) != -1) {
-      output.write(buffer, 0, bytesRead);
+    Path directory = mapLocation.resolve(map).resolve(datalayer).resolve(level);
+    InputStream input;
+    try {
+      input = openTile(directory, tile);
+    } catch (NoSuchFileException absent) {
+      response.sendError(HttpServletResponse.SC_NOT_FOUND);
+      return;
     }
-    input.close();
+    // Do not classify permission or other I/O failures as absent files.
+    try (InputStream stream = input) {
+      response.setContentType("application/binary");
+      ServletOutputStream output = response.getOutputStream();
+      stream.transferTo(output);
+    }
     response.flushBuffer();
   }
 

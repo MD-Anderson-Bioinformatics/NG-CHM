@@ -15,6 +15,11 @@
   const UTIL = NgChm.importNS("NgChm.UTIL");
   const DRAW = NgChm.importNS("NgChm.DRAW");
   const UHM = NgChm.importNS("NgChm.UHM");
+  const tileWindowByBuffer = new WeakMap();
+
+  function cachedAccessWindow(mapItem, layer) {
+    return tileWindowByBuffer.get(mapItem.detailHeatMapCache[layer])?.deref();
+  }
   const PANE = NgChm.importNS("NgChm.Pane");
 
   DET.labelLastClicked = {};
@@ -147,19 +152,12 @@
    * heat map will be redrawn after a short delay if it might be affected by the tile.
    *********************************************************************************************/
   DET.flushDrawingCache = function (heatMap, tile) {
-    // The cached heat map for the tile's layer will be
-    // invalidated if the tile's level matches the level
-    // of the cached heat map.
-    //
-    // This assumes that only updates to the same level require an update.
-    // Reasonable here since the only possible lower levels (thumbnail
-    // and summary) are fully prefetched at initialization.
-    // In any case, data for the drawing window's level should also arrive soon
-    // and the heat map would be redrawn then.
+    // Check the render for the tile's layer, even when it isn't visible.
+    // An incomplete detail image may also depend on a late fallback tile.
     DVW.detailMaps.forEach((mapItem) => {
       if (heatMap === mapItem.heatMap) {
-        const aw = mapItem.detailHeatMapAccessWindow;
-        if (!aw || aw.isTileInWindow(tile)) {
+        const aw = cachedAccessWindow(mapItem, tile.layer);
+        if (!aw || aw.usesTileUpdate(tile)) {
           mapItem.detailHeatMapValidator[tile.layer] = "";
           // Redraw 'now', without resizing, if the tile is for the currently displayed layer.
           DET.setDrawDetailTimeout(mapItem, DET.redrawUpdateTimeout, true);
@@ -269,6 +267,7 @@
     }
 
     const renderBuffer = DET.getDetailHeatMap(mapItem, drawWin, params);
+    UHM.trackTileView(mapItem.canvas, mapItem.detailHeatMapAccessWindow);
 
     //WebGL code to draw the renderBuffer.
     if (DET.detInitGl(mapItem)) {
@@ -307,8 +306,12 @@
 
     const paramCheck = JSON.stringify(mapItem.detailHeatMapParams[layer]);
     if (mapItem.detailHeatMapValidator[layer] === paramCheck) {
-      //Cached image exactly matches what we need.
-      return mapItem.detailHeatMapCache[layer];
+      const accessWindow = cachedAccessWindow(mapItem, layer);
+      if (accessWindow) {
+        // Restore the access window paired with these pixels, not the last layer drawn.
+        mapItem.detailHeatMapAccessWindow = accessWindow;
+        return mapItem.detailHeatMapCache[layer];
+      }
     }
 
     // Determine size of required image.
@@ -386,6 +389,8 @@
     // of active tileWindows).
     const accessWindow = heatMap.getNewAccessWindow(drawWin);
     mapItem.detailHeatMapAccessWindow = accessWindow;
+    // Pin the active window only. Redraw a cached layer if its window was collected.
+    tileWindowByBuffer.set(renderBuffer, new WeakRef(accessWindow));
 
     //Build a horizontal grid line for use between data lines. Tricky because some dots will be selected color if a column is in search results.
     const linelen = texWidth * DRAW.BYTE_PER_RGBA;
@@ -2521,6 +2526,15 @@
     }
   };
 
+  function isCovariateLabel(axis) {
+    return axis === "RowCovar" || axis === "ColumnCovar";
+  }
+
+  function setCovariateLabelText(div, text, longText) {
+    div.textContent = text;
+    div.dataset.tooltipText = longText;
+  }
+
   /************************************************************************************************
    * FUNCTION - addLabelDiv: This function adds a label div element to a specific detail map item
    ************************************************************************************************/
@@ -2611,7 +2625,12 @@
     div.style.fontSize = fontSize.toString() + "pt";
     div.style.fontFamily = "sans-serif";
     div.style.fontWeight = "bold";
-    div.innerHTML = text;
+    const covariateLabel = isCovariateLabel(axis);
+    if (covariateLabel) {
+      setCovariateLabelText(div, text, longText);
+    } else {
+      div.innerHTML = text;
+    }
 
     parent.appendChild(div);
     if (div.parentElement !== parent) {
@@ -2622,7 +2641,7 @@
       });
     }
 
-    if (text !== "<" && text !== "..." && text.length > 0) {
+    if (text.length > 0 && (covariateLabel || (text !== "<" && text !== "..."))) {
       div.addEventListener(
         "click",
         mapItem.labelCallbacks.labelClick,
@@ -2633,9 +2652,12 @@
         mapItem.labelCallbacks.labelRightClick,
         UTIL.passiveCompat({ capture: false, passive: false }),
       );
-      div.onmouseover = function () {
-        UHM.hlp(this, longText, longText.length * 9, 0);
-      };
+      // Covariates use the delegated plain-text tooltip handler.
+      if (!covariateLabel) {
+        div.onmouseover = function () {
+          UHM.hlp(this, longText, longText.length * 9, 0);
+        };
+      }
       div.onmouseleave = UHM.hlpC;
       div.addEventListener(
         "touchstart",
@@ -2667,7 +2689,7 @@
         UTIL.passiveCompat({ passive: false }),
       );
     }
-    if (text == "...") {
+    if (!covariateLabel && text == "...") {
       const listenOpts = UTIL.passiveCompat({ capture: false, passive: false });
       div.addEventListener(
         "mouseover",
@@ -2736,7 +2758,11 @@
     div.style.fontSize = fontSize.toString() + "pt";
     //div.style.fontFamily = 'sans-serif';
     //div.style.fontWeight = 'bold';
-    div.innerText = text;
+    if (isCovariateLabel(axis)) {
+      setCovariateLabelText(div, text, longText);
+    } else {
+      div.innerText = text;
+    }
     div.dataset.index = index;
   };
 

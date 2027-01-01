@@ -364,10 +364,10 @@
         displayName = displayName.substring(0, 20) + "...";
       }
       helpTable.addBlankSpace();
-      helpTable.addRow(["Covariate:", displayName]);
+      helpTable.addRow(["Covariate:", document.createTextNode(displayName)]);
       helpTable.addBlankSpace();
-      helpTable.addRow(["Label:", label]);
-      helpTable.addRow(["Value:", value]);
+      helpTable.addRow(["Label:", document.createTextNode(label ?? "")]);
+      helpTable.addRow(["Value:", document.createTextNode(value ?? "")]);
       helpTable.addBlankSpace();
 
       // Generate the color scheme diagram
@@ -386,7 +386,7 @@
             }
           }
           const threshBox = thresholds[i] + " " + countPctStr (valSelected, hoveredBarValues.length);
-          helpTable.addRow([ genColorBox(colors[i]), threshBox ]);
+          helpTable.addRow([ genColorBox(colors[i]), document.createTextNode(threshBox) ]);
         } else {
           const thresh = Number(thresholds[i]);
           for (const classBarVal of hoveredBarValues) {
@@ -446,13 +446,14 @@
       // Clicked on the blank area in the top left corner.
     }
     // Helper functions.
-    // Return a color box div with the specified background color.
+    // Build the swatch without parsing archive-supplied colors as HTML.
     function genColorBox (color) {
-      const colorBox =
-        `<div class='input-color'>
-           <div class='color-box' style='background-color: ${color};'></div>
-         </div>`;
-      return colorBox;
+      const swatch = UTIL.newElement("DIV.color-box");
+      // The browser validates the value of this single CSS property.
+      if (typeof color === "string" && color) {
+        swatch.style.backgroundColor = color;
+      }
+      return UTIL.newElement("DIV.input-color", {}, swatch);
     }
     // Return a string with the number of items, and its percentage of total.
     function countPctStr (num, total) {

@@ -12,6 +12,8 @@ This document describes how NG-CHMs can be customized using linkouts and plugins
 
 ## Accessing the Linkout API
 
+For panel plugins that persist their own state in `.ngchm` exports, see [Saving current plugin state](plugin-save-state-migration.md).
+
 `window.linkouts` provides the core API to the NG-CHM agnostic linkout functions.
 
 ## Linkout Categories

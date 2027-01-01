@@ -2593,9 +2593,10 @@
         mapItem.colClassLabelFont,
         rowCovarLabels,
         mapItem.rowClassLabelFont,
+        true,
       );
 
-      function drawLabels(rowLabels, rowLabelFont, colLabels, colLabelFont) {
+      function drawLabels(rowLabels, rowLabelFont, colLabels, colLabelFont, plainText = false) {
         // Draw row labels.
         if (rowLabelFont > 0) {
           doc.setFontSize(rowLabelFont);
@@ -2606,7 +2607,7 @@
               label,
               rowLabelFont,
             );
-            doc.text(x, y, label.innerHTML, null);
+            doc.text(x, y, plainText ? label.textContent : label.innerHTML, null);
           });
         }
         // Draw column labels.
@@ -2619,7 +2620,7 @@
               label,
               colLabelFont,
             );
-            doc.text(x, y, label.innerHTML, null, 270);
+            doc.text(x, y, plainText ? label.textContent : label.innerHTML, null, 270);
           });
         }
       }

@@ -604,6 +604,23 @@
     }
   };
 
+  // Commands already have one parsed query. Search the active map's visible
+  // labels without reading or changing the toolbar's current search mode.
+  SRCH.searchLabels = function searchLabels(axis, matchesLabel) {
+    const axes = axis === "Both" ? ["Row", "Column"] : [axis];
+    const results = axes.map(name => {
+      const indices = [];
+      searchInterface.heatMap.actualLabels(name).forEach((label, index) => {
+        if (matchesLabel(label)) indices.push(index + 1);
+      });
+      return [name, indices];
+    });
+    clearSearchRequest(axis);
+    for (const [name, indices] of results) SRCHSTATE.setAxisSearchResultsVec(name, indices);
+    updateSearchDisplay(true);
+    return axes.reduce((total, name) => total + SRCHSTATE.getAxisSearchResults(name).length, 0);
+  };
+
   /**********************************************************************************
    * FUNCTION SRCH.detailSearch: The top-level driver for the search process.
    *
@@ -625,20 +642,23 @@
     searchInterface.doSearch(postFn);
     return;
     // Helper function.
-    // Update the NG-CHM UI with the search results.
     function postFn (validSearch, matches) {
       searchInterface.setBackgroundColor(matches);
-      SRCH.showSearchResults(validSearch);
-      SRCH.updateLinkoutSelections();
-      SUM.redrawSelectionMarks();
-      SUM.drawTopItems();
-      if (DVW.primaryMap) {
-        DET.updateSelections();
-        searchNext(true, DVW.primaryMap);
-        DVW.primaryMap.canvas.focus();
-      }
+      updateSearchDisplay(validSearch);
     }
   };
+
+  function updateSearchDisplay(validSearch) {
+    SRCH.showSearchResults(validSearch);
+    SRCH.updateLinkoutSelections();
+    SUM.redrawSelectionMarks();
+    SUM.drawTopItems();
+    if (DVW.primaryMap) {
+      DET.updateSelections();
+      searchNext(true, DVW.primaryMap);
+      DVW.primaryMap.canvas.focus();
+    }
+  }
 
   /**********************************************************************************
    * FUNCTION - clearAllSearchResults: This function initializes/resets all
@@ -1275,8 +1295,7 @@
    * FUNCTION - clearSearchRequest: The purpose of this function is to clear the search
    * items on one OR both axes.
    ***********************************************************************************/
-  function clearSearchRequest() {
-    const searchAxis = searchInterface.searchFor.axis;
+  function clearSearchRequest(searchAxis = searchInterface.searchFor.axis) {
     if (searchAxis === "Both" || searchAxis == "") {
       SRCH.clearSearchItems("Row");
       SRCH.clearSearchItems("Column");
@@ -1311,10 +1330,13 @@
    * search results text area below the search controls with the row/col count
    * results from the just-executed search IF there are search results to show.
    ***********************************************************************************/
-  SRCH.showSearchResults = function (validSearch) {
+  SRCH.showSearchResults = function (validSearch, noMatches = false) {
     const rowCount = getSearchResultsCounts("Row");
     const colCount = getSearchResultsCounts("Column");
-    if (rowCount + colCount > 0) {
+    if (noMatches) {
+      searchInterface.setSearchResults("No matches. Selected: Rows - " + rowCount + " Columns - " + colCount);
+      enableDisableAllSearchButtons();
+    } else if (rowCount + colCount > 0) {
       searchInterface.setSearchResults("Selected: Rows - " + rowCount + " Columns - " + colCount);
       enableDisableAllSearchButtons();
     } else if (typeof validSearch !== "undefined" && validSearch === false) {
@@ -1350,11 +1372,11 @@
    *
    *  @function redrawSearchResults
    */
-  SRCH.redrawSearchResults = function () {
+  SRCH.redrawSearchResults = function (noMatches = false) {
     DET.updateDisplayedLabels();
     SUM.redrawSelectionMarks();
     DET.updateSelections();
-    SRCH.showSearchResults();
+    SRCH.showSearchResults(undefined, noMatches);
   };
 
   /***********************************************************
