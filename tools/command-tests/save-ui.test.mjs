@@ -18,14 +18,16 @@ function originalResponse(body = 'true', revision = savedRevision) {
 }
 
 function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.tile`],
-  inventory = tileNames.map(filename => ({ filename, uncompressedSize: 8 })),
-  levels = { d: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 } },
-  readOnly = false, descriptorResponse,
+  inventory = [`${mapId}/dl1/tn/tn.1.1.tile`, ...tileNames].map(filename => ({ filename, uncompressedSize: 8 })),
+  levels = { tn: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 }, d: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 } },
+  readOnly = false, descriptorResponse, holdReplay = false, dropUnexpectedLoaded = false,
 } = {}) {
   const elements = new Map();
   const buttons = new Map();
   const requests = [];
   const reads = [];
+  const workerMessages = [];
+  let replay;
   const downloads = [];
   const notices = [];
   const pluginRequests = [];
@@ -58,6 +60,7 @@ function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.til
         writeDeadlines.set(id, fn);
         return id;
       }
+      if (holdReplay && delay === 0) { replay = fn; return 0; }
       if (delay !== 3000) return setTimeout(fn, delay);
       expirePluginDeadline = fn;
       return 0;
@@ -108,7 +111,11 @@ function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.til
               this.onreadystatechange();
             }
           },
-          postMessage: (payload) => this.onmessage({ data: structuredClone(payload) }),
+          postMessage: (payload) => {
+            workerMessages.push(structuredClone(payload));
+            if (dropUnexpectedLoaded && payload.op === 'jsonLoaded') return;
+            setTimeout(() => this.onmessage({ data: structuredClone(payload) }), 0);
+          },
         });
         this.workerReady = workerSources.get(url).text().then(source => {
           runInContext(source, worker, { filename: 'MatrixManager worker' });
@@ -209,7 +216,8 @@ function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.til
   const ui = NgChm.importNS('NgChm.UI-Manager');
   ui.initializeSummaryWindows = noop;
   return {
-    MMGR, buttons, downloads, notices, requests, reads,
+    MMGR, buttons, downloads, notices, requests, reads, workerMessages,
+    replayMessages() { assert.ok(replay); replay(); },
     get message() { return message; },
     get dialogVisible() { return NgChm.UHM.messageBoxIsVisible(); },
     replyWith(text) { reply = text; },
@@ -266,6 +274,37 @@ async function waitForRequest(requests) {
 const aggregateURL = 'http://viewer.test/api/GetDescriptors?map=Textile%20%26%20Co';
 const legacyURL = 'http://viewer.test/api/GetDescriptor?map=Textile%20%26%20Co';
 
+for (const timing of ['before replay', 'steady state']) {
+  for (const [label, mutate] of [
+    ['empty object', () => ({})],
+    ['configuration wrong type', () => ({ data_configuration: [] })],
+    ['missing information', () => ({ data_configuration: {} })],
+    ['empty name', c => { c.data_configuration.map_information.name = ' '; return c; }],
+    ['missing levels', c => { delete c.data_configuration.map_information.levels; return c; }],
+    ['missing thumbnail', c => { delete c.data_configuration.map_information.levels.tn; return c; }],
+    ['missing level dimensions', c => { delete c.data_configuration.map_information.levels.tn.total_rows; return c; }],
+    ['bad level', c => { c.data_configuration.map_information.levels.d = null; return c; }],
+    ['missing layers', c => { delete c.data_configuration.map_information.data_layer; return c; }],
+    ['bad layer', c => { c.data_configuration.map_information.data_layer.dl1 = null; return c; }],
+  ]) {
+    test(`invalid snapshot ${label} fails atomically ${timing}`, async () => {
+      const app = viewer({ holdReplay: true, dropUnexpectedLoaded: true, descriptorResponse: envelope =>
+        Response.json({ ...envelope, mapConfig: JSON.stringify(mutate(JSON.parse(envelope.mapConfig))) }) });
+      if (timing === 'steady state') app.delayLoad();
+      const load = app.open();
+      const rejected = assert.rejects(load, /Map load failed/);
+      if (timing === 'steady state') { app.replayMessages(); app.finishLoad(); }
+      for (let i = 0; i < 50 && !app.workerMessages.length; i++) await new Promise(r => setTimeout(r, 5));
+      assert.deepEqual(app.workerMessages.map(m => [m.op, m.name]), [['jsonLoadFailed', 'GetDescriptors']]);
+      assert.deepEqual(app.reads, [aggregateURL]);
+      await new Promise(r => setTimeout(r, 10));
+      if (timing === 'before replay') app.replayMessages();
+      await rejected;
+      assert.deepEqual(app.workerMessages.map(m => [m.op, m.name]), [['jsonLoadFailed', 'GetDescriptors']]);
+    });
+  }
+}
+
 test('API load uses both descriptors from a single encoded snapshot read', async () => {
   const app = viewer({ descriptorResponse(envelope) {
     const config = JSON.parse(envelope.mapConfig);
@@ -274,6 +313,7 @@ test('API load uses both descriptors from a single encoded snapshot read', async
   } });
   const map = await app.open();
   assert.deepEqual(app.reads, [aggregateURL]);
+  assert.deepEqual(app.workerMessages.map(m => [m.op, m.name]), [['jsonLoaded', 'mapConfig'], ['jsonLoaded', 'mapData']]);
   assert.equal(map.mapConfig.marker, 'aggregate config');
   assert.deepEqual(map.mapData.values, ['aggregate data']);
   app.saveDialog();
@@ -626,7 +666,7 @@ for (const decision of ['late', 'last good', 'abort', 'replaced', 'new loader'])
 }
 
 function exportArchive(request, dataOverride, includeTile = true, tileBytes = 8) {
-  return archiveWithTiles(request, includeTile ? [[`${mapId}/dl1/d/d.1.1.tile`, tileBytes]] : [], dataOverride);
+  return archiveWithTiles(request, [[`${mapId}/dl1/tn/tn.1.1.tile`, 8], ...(includeTile ? [[`${mapId}/dl1/d/d.1.1.tile`, tileBytes]] : [])], dataOverride);
 }
 
 async function archiveWithTiles(request, tiles, dataOverride) {
@@ -818,7 +858,7 @@ for (const where of ['progress', 'plugin decision']) {
 
 for (const phase of ['server response', 'incomplete-source decision']) {
   test(`replacing the dialog during the ${phase} suppresses delivery and permits retry`, async () => {
-    const app = viewer(phase === 'incomplete-source decision' ? { inventory: [] } : {});
+    const app = viewer(phase === 'incomplete-source decision' ? { tileNames: [] } : {});
     const map = await app.open();
     map.setUnAppliedChanges(true);
     app.saveDialog();
@@ -948,8 +988,9 @@ test('server export rejects a short tile even when its path and descriptors matc
 for (const shortened of [false, true]) {
   test(`server export ${shortened ? 'rejects loss of a legal overlap row' : 'preserves legal overlap bytes'}`, async () => {
     const tiles = [16, 24, 8].map((bytes, row) => [`${mapId}/dl1/rh/rh.${row + 1}.1.tile`, bytes]);
+    tiles.push([`${mapId}/dl1/tn/tn.1.1.tile`, 8]);
     const app = viewer({
-      levels: { rh: { tile_rows: 3, tile_cols: 1, total_rows: 5, total_cols: 2, rows_per_tile: 2, cols_per_tile: 2 } },
+      levels: { tn: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 }, rh: { tile_rows: 3, tile_cols: 1, total_rows: 5, total_cols: 2, rows_per_tile: 2, cols_per_tile: 2 } },
       inventory: tiles.map(([filename, uncompressedSize]) => ({ filename, uncompressedSize })),
     });
     const map = await app.open();

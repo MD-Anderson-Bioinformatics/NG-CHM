@@ -252,6 +252,18 @@
         }
         const mapConfig = parseDescriptor(snapshot.mapConfig);
         const mapData = parseDescriptor(snapshot.mapData);
+        const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+        const configuration = mapConfig.data_configuration;
+        const info = isObject(configuration) && configuration.map_information;
+        const validEntries = value => isObject(value) && Object.keys(value).length > 0 && Object.values(value).every(isObject);
+        const dimensions = ["total_rows", "total_cols", "tile_rows", "tile_cols", "rows_per_tile", "cols_per_tile"];
+        const levels = isObject(info) && info.levels;
+        if (!isObject(info) || typeof info.name !== "string" || !info.name.trim() ||
+            !validEntries(levels) || !isObject(levels.tn) ||
+            !Object.values(levels).every(level => dimensions.every(key => level[key] != null)) ||
+            !validEntries(info.data_layer)) {
+          throw new Error("Incomplete map configuration");
+        }
         // Validate both before sending either, and associate the revision before the map can become ready.
         postMessage({ op: "jsonLoaded", mapName, mapId, name: "mapConfig", json: mapConfig, revision: snapshot.revision });
         postMessage({ op: "jsonLoaded", mapName, mapId, name: "mapData", json: mapData });
