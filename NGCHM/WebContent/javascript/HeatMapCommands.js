@@ -289,7 +289,8 @@
     },
     sideEffects: readOnly,
     execute(map, _args, output) {
-      const { name: mapName, description = "" } = map.getMapInformation();
+      const { name: mapName, description: mapDescription } = map.getMapInformation();
+      const description = typeof mapDescription === "string" ? mapDescription : "";
       const result = {
         mapName,
         description,

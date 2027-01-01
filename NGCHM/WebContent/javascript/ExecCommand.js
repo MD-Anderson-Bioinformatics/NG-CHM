@@ -116,7 +116,7 @@
         if (!parseOnly) response.result = executeLegacy({ route: helpTarget.help }, tokens[0], tokens, sink);
       } else if (entry.routes) {
         const { route, subCommand, args } = prepareRoute(entry.routes, command, tokens, inputArgs);
-        const canonicalArgs = structuredClone(args);
+        const canonicalArgs = cloneArguments(args);
         response.input.inputJSON = { command, arguments: subCommand ? { ...canonicalArgs, subCommand } : canonicalArgs };
         if (!parseOnly) response.result = callSynchronous(route.execute, args, sink);
       } else {
@@ -128,8 +128,15 @@
           response.result = executeLegacy(entry, command, tokens, sink);
         }
       }
-      if (!parseOnly && output && showResult && response.result !== undefined) writeResult(response.result, sink);
+      if (!parseOnly && output && showResult && response.result !== undefined) {
+        try { writeResult(response.result, sink); }
+        catch (error) {
+          console.error(error);
+          sink.error("Command output failed.", "OUTPUT_ERROR");
+        }
+      }
     } catch (error) {
+      if (!(error instanceof CommandError) && typeof error !== "string") console.error(error);
       const failure = commandFailure(error);
       sink.error(failure.message, failure.code);
       if (!parseOnly && output && error instanceof CommandError && error.usage) {
@@ -183,11 +190,11 @@
     }
     const route = routes.get(subCommand);
     if (!route) throw new CommandError("UNKNOWN_SUBCOMMAND", `${command} ${subCommand}: unknown subcommand.`);
-    let args = tokens ? requireArguments(callSynchronous(route.parse, tokens)) : inputArgs;
+    let args = tokens ? cloneArguments(requireArguments(callSynchronous(route.parse, tokens))) : inputArgs;
     if (!tokens && grouped) delete args.subCommand;
     if (route.parse === noArguments && route.middleware.length === 0) noArguments(Object.keys(args));
     try {
-      for (const validate of route.middleware) args = requireArguments(callSynchronous(validate, args));
+      for (const validate of route.middleware) args = cloneArguments(requireArguments(callSynchronous(validate, args)));
     } catch (error) {
       if (error instanceof CommandError && error.showUsage) error.usage = routeUsage(command, route);
       throw error;
@@ -231,8 +238,10 @@
       try {
         output?.[method](...args);
         return true;
-      } catch {
+      } catch (error) {
+        console.error(error);
         failed = true;
+        if (!response.error) response.error = { code: "OUTPUT_ERROR", message: "Command output failed." };
         return false;
       }
     }
@@ -290,12 +299,31 @@
     if (Object.hasOwn(input, "arguments")) {
       const supplied = requireArguments(input.arguments);
       try {
-        args = structuredClone(supplied);
+        args = cloneArguments(supplied);
       } catch {
         throw new CommandError("INVALID_ARGUMENTS", "Structured command arguments must be cloneable.");
       }
     }
     return { command, arguments: args };
+  }
+
+  function cloneArguments(value) {
+    const clone = structuredClone(value);
+    const seen = new Set();
+    function check(item) {
+      if (item === null || typeof item !== "object" || seen.has(item)) return;
+      seen.add(item);
+      const tag = Object.prototype.toString.call(item);
+      if (tag === "[object SharedArrayBuffer]" ||
+          (ArrayBuffer.isView(item) && Object.prototype.toString.call(item.buffer) === "[object SharedArrayBuffer]")) {
+        throw new CommandError("INVALID_ARGUMENTS", "Shared-backed command arguments are not supported.");
+      }
+      if (tag === "[object Map]") for (const [key, val] of item) { check(key); check(val); }
+      else if (tag === "[object Set]") for (const val of item) check(val);
+      else for (const key of Object.keys(item)) check(item[key]);
+    }
+    check(clone);
+    return clone;
   }
 
   function requireCommand(command) {

@@ -39,6 +39,7 @@ const scripts = Array.from(
 export function loadCommands(globals = {}) {
   const elements = new Map();
   const messages = { logs: [], errors: [] };
+  const rawErrors = [];
   const buttons = new Map();
 
   // Only the DOM operations used by UTIL startup and CommandMode are needed.
@@ -94,7 +95,7 @@ export function loadCommands(globals = {}) {
     console: {
       log: (...args) => messages.logs.push(args.join(' ')),
       warn: (...args) => messages.logs.push(args.join(' ')),
-      error: (...args) => messages.errors.push(args.join(' ')),
+      error: (...args) => { rawErrors.push(args); messages.errors.push(args.join(' ')); },
     },
     ...globals,
   });
@@ -147,10 +148,12 @@ export function loadCommands(globals = {}) {
   // Ignore module initialization diagnostics; capture command output only.
   messages.logs.length = 0;
   messages.errors.length = 0;
+  rawErrors.length = 0;
 
   return {
     NgChm: context.NgChm,
     messages,
+    rawErrors,
     linkouts: context.linkouts,
     runDialog(commandText) {
       context.NgChm.CMDD.openCommandDialog();

@@ -6,6 +6,18 @@ const plain = (value) => value === undefined ? undefined : JSON.parse(JSON.strin
 const request = (command, args = {}) => ({ command, arguments: args });
 const heatmap = (subCommand, args = {}) => request('heatmap', { subCommand, ...args });
 
+test('heatmap info description conforms to its string schema for malformed metadata', () => {
+  const { NgChm: { EXEC, MMGR } } = loadCommands();
+  const map = MMGR.getHeatMap();
+  const schema = plain(EXEC.getRouteMetadata('heatmap')).subCommands.find(route => route.subCommand === 'info').result;
+  for (const [metadata, expected] of [[{ description: 42 }, ''], [{ description: null }, ''], [{}, ''], [{ description: 'text' }, 'text']]) {
+    map.getMapInformation = () => ({ name: 'Current Map', ...metadata });
+    const info = result(EXEC, 'heatmap info');
+    assert.equal(info.description, expected);
+    assertSchema(schema, info);
+  }
+});
+
 function result(EXEC, input, options) {
   const response = EXEC.execCommand(input, options);
   assert.equal(response.status, 'success', JSON.stringify(response));

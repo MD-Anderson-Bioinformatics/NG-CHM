@@ -4,6 +4,87 @@ import { loadCommands } from './load-commands.mjs';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+test('unexpected exceptions are logged by identity and validation is not logged', () => {
+  const { NgChm: { EXEC, UTIL }, rawErrors } = loadCommands();
+  const failure = new Error('private detail');
+  EXEC.registerRoute('throws', { execute() { throw failure; } });
+  UTIL.registerCommand('old-throws', () => { throw failure; }, () => {});
+  for (const command of ['throws', 'old-throws']) {
+    const response = EXEC.execCommand(command);
+    assert.equal(response.error.code, 'EXECUTION_ERROR');
+    assert.equal(response.error.message, 'Command execution failed.');
+  }
+  EXEC.execCommand('missing');
+  assert.equal(rawErrors.length, 2);
+  assert.equal(rawErrors[0][0], failure);
+  assert.equal(rawErrors[1][0], failure);
+});
+
+test('ordinary typed arrays stay isolated from caller and canonical input', () => {
+  const { NgChm: { EXEC } } = loadCommands();
+  EXEC.registerRoute('typed', { middleware: [args => args], execute(args) { args.value[0] = 9; } });
+  const value = new Uint8Array([3]);
+  const response = EXEC.execCommand({ command: 'typed', arguments: { value } });
+  assert.equal(response.status, 'success');
+  assert.equal(value[0], 3);
+  assert.equal(response.input.inputJSON.arguments.value[0], 3);
+});
+
+test('the first output failure wins over a subsequent handler exception', () => {
+  const { NgChm: { EXEC }, rawErrors } = loadCommands();
+  const sinkError = new Error('sink detail');
+  const handlerError = new Error('handler detail');
+  EXEC.registerRoute('both-fail', { execute(_args, output) { output.write('x'); throw handlerError; } });
+  const output = { write() { throw sinkError; }, error() {}, indent() {}, unindent() {} };
+  const response = EXEC.execCommand('both-fail', { output });
+  assert.equal(response.error.code, 'OUTPUT_ERROR');
+  assert.equal(response.error.message, 'Command output failed.');
+  assert.deepEqual(rawErrors.map(args => args[0]), [sinkError, handlerError]);
+});
+
+test('shared parser and middleware results never reach the next callback', () => {
+  const { NgChm: { EXEC } } = loadCommands();
+  let calls = 0;
+  const value = () => ({ data: new Uint8Array(new SharedArrayBuffer(8)) });
+  EXEC.registerRoute('parser-shared', { parse: value, middleware: [args => { calls++; return args; }], execute() { calls++; } });
+  EXEC.registerRoute('middleware-shared', { middleware: [value, args => { calls++; return args; }], execute() { calls++; } });
+  for (const command of ['parser-shared', 'middleware-shared']) {
+    assert.equal(EXEC.execCommand(command).error?.code, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(calls, 0);
+});
+
+test('serialization failure preserves executed raw results and reports output error', () => {
+  const { NgChm: { EXEC, UTIL }, messages } = loadCommands();
+  let effects = 0;
+  const raw = { value: 1n };
+  EXEC.registerRoute('raw', { execute() { effects++; return raw; } });
+  UTIL.registerCommand('old-raw', (_req, res) => { effects++; res.value = raw; }, () => {});
+  const output = { write() {}, error() {}, indent() {}, unindent() {} };
+  for (const command of ['raw', 'old-raw']) {
+    const response = EXEC.execCommand(command, { output });
+    assert.equal(response.error?.code, 'OUTPUT_ERROR');
+    assert.equal(response.result, raw);
+    assert.equal(EXEC.execCommand(command, { output, showResult: false }).status, 'success');
+    assert.equal(EXEC.execCommand(command).status, 'success');
+  }
+  assert.equal(effects, 6);
+  assert.equal(messages.errors.length, 2);
+});
+
+test('shared-backed structured arguments are rejected before middleware', () => {
+  const { NgChm: { EXEC } } = loadCommands();
+  let calls = 0;
+  EXEC.registerRoute('shared', { middleware: [args => { calls++; return args; }], execute() { calls++; } });
+  const shared = new SharedArrayBuffer(8);
+  for (const value of [shared, new Uint8Array(shared), new DataView(shared), new Map([['x', new Uint8Array(shared)]])]) {
+    const request = { command: 'shared', arguments: { nested: [value] } };
+    assert.equal(EXEC.execCommand(request).error?.code, 'INVALID_ARGUMENTS');
+    assert.equal(request.arguments.nested[0], value);
+  }
+  assert.equal(calls, 0);
+});
+
 function registerCounter(exec) {
   let count = 0;
   exec.registerRoute('counter', {
