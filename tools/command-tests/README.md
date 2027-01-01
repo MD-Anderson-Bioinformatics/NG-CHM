@@ -127,8 +127,7 @@ still print confirmations when output is enabled. `list` and `show` print
 summaries; `get-colors` and `get-missing` return data (the colors are a copy).
 A missing name is reported as `UNKNOWN_PRESET`; getters also keep their
 legacy raw `null` return in that case. Dry runs validate the request without
-looking up or modifying a preset. `remove` retains the separately tracked
-legacy behavior that can remove following presets of the same datatype.
+looking up or modifying a preset. `remove` deletes only the named preset.
 
 ```js
 NgChm.EXEC.execCommand({ command: 'preset', arguments: {

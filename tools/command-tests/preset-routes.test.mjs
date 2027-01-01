@@ -45,13 +45,35 @@ test('preset mutations preserve their confirmations with an output sink', () => 
   }
   assert.deepEqual(run(EXEC, request('get-colors', args)), ['#110022', '#ff8800']);
   assert.equal(run(EXEC, request('get-missing', args)), '#123456');
-  // The fixture is last in its class. The inherited multi-delete defect is out of scope.
   assert.deepEqual(runDialog(`preset remove continuous "${name}"`), { lines: [`Removed continuous preset '${name}'`], errors: [] });
   assert.equal(EXEC.execCommand(request('get-colors', args)).error?.code, 'UNKNOWN_PRESET');
   run(EXEC, request('set-colors', { ...args, colors }));
   assert.equal(run(EXEC, request('remove', args)), undefined);
   assert.equal(EXEC.execCommand(request('get-missing', args)).error?.code, 'UNKNOWN_PRESET');
 });
+
+for (const route of ['text', 'structured']) {
+  test(`remove deletes only the named middle preset via ${route}`, () => {
+    const { NgChm: { EXEC }, linkouts, runDialog } = loadCommands();
+    const target = { datatype: 'discrete', name: 'Palette 3' };
+    const neighbors = ['Palette 2', 'Greyscale', 'Cyan Yellow'];
+    const snapshot = () => neighbors.map(name => run(EXEC, request('get-colors', { datatype: 'discrete', name })));
+    const beforeNeighbors = snapshot();
+    const beforeList = runDialog('preset list');
+    const matching = beforeList.lines.filter(line => line.trim().startsWith('Palette 3:'));
+    assert.equal(matching.length, 1);
+    const input = route === 'text' ? 'preset remove discrete "Palette 3"' : request('remove', target);
+    const response = route === 'text' ? EXEC.execCommand(input) : linkouts.execCommand2(input);
+    assert.equal(response.status, 'success');
+    assert.equal(EXEC.execCommand(request('get-colors', target)).error?.code, 'UNKNOWN_PRESET');
+    assert.deepEqual(snapshot(), beforeNeighbors);
+    const afterList = runDialog('preset list');
+    assert.deepEqual(afterList, { ...beforeList, lines: beforeList.lines.filter(line => line !== matching[0]) });
+    const missing = route === 'text' ? 'preset remove discrete "No such preset"' : request('remove', { ...target, name: 'No such preset' });
+    assert.equal(EXEC.execCommand(missing).error?.code, 'UNKNOWN_PRESET');
+    assert.deepEqual(runDialog('preset list'), afterList);
+  });
+}
 
 test('missing presets produce one structured error and maintain legacy getter return values', () => {
   const { NgChm: { EXEC }, linkouts, messages } = loadCommands();

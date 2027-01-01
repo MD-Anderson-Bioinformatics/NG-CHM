@@ -435,13 +435,13 @@
   });
 
   presetRoute("remove", {
-    description: "Remove a preset. The legacy removal behavior can also remove following presets of the same datatype.",
+    description: "Remove a preset.",
     sideEffects: changesPalettes,
     execute({ datatype, name }, output) {
       const presets = presetPalettes.get(datatype);
       const index = presets.findIndex(preset => preset.name === name);
       if (index < 0) throw unknownPreset(datatype, name);
-      presets.splice(index, index + 1); // Existing multi-delete defect is tracked separately.
+      presets.splice(index, 1);
       output.write(`Removed ${datatype} preset '${name}'`);
     },
   });
