@@ -903,7 +903,7 @@ for (const scenario of ['legacy export', 'server error', 'invalid ZIP', 'missing
       map.mapData.values[0] = 'newer';
       map.setUnAppliedChanges(true);
     }
-    const body = scenario === 'newer edits' ? await exportArchive(app.requests[0])
+    const body = ['newer edits', 'legacy export', 'server error'].includes(scenario) ? await exportArchive(app.requests[0])
       : scenario === 'missing data' ? await exportArchive(app.requests[0], null)
       : scenario === 'stale data' ? await exportArchive(app.requests[0], '{"values":["before"]}')
       : 'not a ZIP';

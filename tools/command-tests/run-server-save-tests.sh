@@ -26,9 +26,8 @@ pathlib.Path(sys.argv[1]).write_text(source.replace(old, json.dumps(sys.argv[2])
   done
   java_flags+=(-Dngchm.test.baseline=true)
   shift
-else
-  servlets+=("$src/servlet/DescriptorStore.java")
 fi
+servlets+=("$src/servlet/DescriptorStore.java")
 
 lib=NGCHM/WebContent/WEB-INF/lib
 classpath="$TOMCAT_CLASSPATH:$lib/json-simple-1.1.1.jar:$lib/pdfbox-app-2.0.4.jar"

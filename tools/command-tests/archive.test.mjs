@@ -225,8 +225,10 @@ test('local export detects a failed tile copy rather than offering an incomplete
   assert.notEqual(offset, -1);
   bytes[offset] ^= 1;
   await open(new Blob([bytes]));
+  let confirmations = 0;
   assert.equal(await MMGR.zipSaveMapProperties(MMGR.getHeatMap(), null, undefined,
-    { confirmIncomplete: () => assert.fail('present tile is not missing') }), false);
+    { confirmIncomplete: () => { confirmations++; return false; } }), false);
+  assert.equal(confirmations, 0, 'present tile is not missing');
   assert.equal(download(), undefined);
 });
 
@@ -239,8 +241,10 @@ for (const short of [false, true]) {
     const files = Object.fromEntries([['1.1', 12], ['1.2', 9], ['2.1', 8], ['2.2', short ? 5 : 6]]
       .map(([coord, cells]) => [`Actual/dl1/d/d.${coord}.tile`, new Uint8Array(cells * 4)]));
     await open(await fixtureArchive([['Actual', 'Display', layout]], files));
+    let confirmations = 0;
     assert.equal(await MMGR.zipSaveMapProperties(MMGR.getHeatMap(), null, undefined,
-      { confirmIncomplete: () => assert.fail('present tile is not missing') }), !short);
+      { confirmIncomplete: () => { confirmations++; return false; } }), !short);
+    assert.equal(confirmations, 0, 'present tile is not missing');
     assert.equal(Boolean(download()), !short);
   });
 }
