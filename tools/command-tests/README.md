@@ -114,7 +114,9 @@ NgChm.EXEC.execCommand('search get-selected row');
 Selection indices are zero-based at the command boundary. `parseOnly`
 normalizes decimal strings to integers without looking up a map; execution
 checks every index against the axis length before replacing the selection.
-`search get-selected` returns the indices; the other search routes have no
+`search get-selected` returns the indices; `search labels` returns the number
+of labels matched on the searched axes (zero is a successful search). A no-match
+message retains the displayed row and column selection counts. Other search routes have no
 return value. `--map` is still accepted but does not make selections per-map.
 Covariate search still accepts one term and requires a unique covariate name;
 its legacy axis flags do not disambiguate duplicates.

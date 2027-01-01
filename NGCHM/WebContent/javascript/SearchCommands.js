@@ -52,7 +52,7 @@
     subCommand: "labels",
     description: "Search visible labels in the active viewer, matching whole labels case-insensitively by default. With neither or both axis flags, search both axes; --map does not change the search target.",
     parameters: [row, column, flag("regex", "--regex", "Interpret the entire search text as one case-insensitive regular expression."), query],
-    result: null,
+    result: { type: "integer", minimum: 0, description: "Number of labels matched on the searched axes." },
     sideEffects: { ...changesSelection, emitsEvents: ["makeHiLite"] },
     errors: ["INVALID_SEARCH"],
     normalize(args) {
@@ -70,8 +70,9 @@
       const axis = rowAxis === columnAxis ? "Both" : rowAxis ? "Row" : "Column";
       const pattern = regex ? new RegExp(string, "i") : null;
       const literal = regex ? null : string.toUpperCase();
-      SRCH.searchLabels(axis, label => pattern ? pattern.test(label) : label.toUpperCase() === literal);
-      SRCH.redrawSearchResults();
+      const count = SRCH.searchLabels(axis, label => pattern ? pattern.test(label) : label.toUpperCase() === literal);
+      SRCH.redrawSearchResults(count === 0);
+      return count;
     },
   });
 

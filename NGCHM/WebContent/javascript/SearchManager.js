@@ -618,6 +618,7 @@
     clearSearchRequest(axis);
     for (const [name, indices] of results) SRCHSTATE.setAxisSearchResultsVec(name, indices);
     updateSearchDisplay(true);
+    return results.reduce((total, [, indices]) => total + indices.length, 0);
   };
 
   /**********************************************************************************
@@ -1329,10 +1330,13 @@
    * search results text area below the search controls with the row/col count
    * results from the just-executed search IF there are search results to show.
    ***********************************************************************************/
-  SRCH.showSearchResults = function (validSearch) {
+  SRCH.showSearchResults = function (validSearch, noMatches = false) {
     const rowCount = getSearchResultsCounts("Row");
     const colCount = getSearchResultsCounts("Column");
-    if (rowCount + colCount > 0) {
+    if (noMatches) {
+      searchInterface.setSearchResults("No matches. Selected: Rows - " + rowCount + " Columns - " + colCount);
+      enableDisableAllSearchButtons();
+    } else if (rowCount + colCount > 0) {
       searchInterface.setSearchResults("Selected: Rows - " + rowCount + " Columns - " + colCount);
       enableDisableAllSearchButtons();
     } else if (typeof validSearch !== "undefined" && validSearch === false) {
@@ -1368,11 +1372,11 @@
    *
    *  @function redrawSearchResults
    */
-  SRCH.redrawSearchResults = function () {
+  SRCH.redrawSearchResults = function (noMatches = false) {
     DET.updateDisplayedLabels();
     SUM.redrawSelectionMarks();
     DET.updateSelections();
-    SRCH.showSearchResults();
+    SRCH.showSearchResults(undefined, noMatches);
   };
 
   /***********************************************************

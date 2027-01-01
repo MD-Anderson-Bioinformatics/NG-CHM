@@ -8,7 +8,7 @@ const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringi
 const request = (subCommand, args = {}) => ({ command: 'search', arguments: { subCommand, ...args } });
 const searchManager = new Script(readFileSync(new URL('../../NGCHM/WebContent/javascript/SearchManager.js', import.meta.url), 'utf8'), { filename: 'SearchManager.js' });
 
-function fixture() {
+function fixture({ render = false } = {}) {
   const viewer = loadCommands();
   const { EXEC, MMGR, SRCH, SRCHSTATE, SUM, UTIL, PIM } = viewer.NgChm;
   const map = MMGR.getHeatMap();
@@ -30,9 +30,16 @@ function fixture() {
   UTIL.closeCheckBoxDropdown = () => {};
   SUM.clearSelectionMarks = SUM.redrawSelectionMarks = SUM.drawTopItems = () => {};
   PIM.postSelectionToPlugins = (axis, type) => notifications.push([axis, type]);
-  SRCH.showSearchResults = () => {};
+  if (render) {
+    viewer.NgChm.DVW.detailMaps = [];
+    viewer.NgChm.DET.updateDisplayedLabels = viewer.NgChm.DET.updateSelections = () => {};
+    const redraw = SRCH.redrawSearchResults;
+    SRCH.redrawSearchResults = (...args) => { redraws++; redraw(...args); };
+  } else {
+    SRCH.showSearchResults = () => {};
+    SRCH.redrawSearchResults = () => redraws++;
+  }
   SRCH.clearSearchItems = axis => SRCHSTATE.clearAllAxisSearchItems(axis);
-  SRCH.redrawSearchResults = () => redraws++;
   SRCH.configSearchInterface(map);
   const selection = () => ['Row', 'Column'].map(axis => Array.from(SRCHSTATE.getAxisSearchResults(axis)));
   const run = (input, options) => {
@@ -40,8 +47,38 @@ function fixture() {
     assert.equal(response.status, options?.parseOnly ? 'parsed' : 'success', JSON.stringify(response));
     return response;
   };
-  return { ...viewer, EXEC, run, selection, labels, notifications, redraws: () => redraws };
+  return { ...viewer, EXEC, run, selection, labels, notifications, elements, redraws: () => redraws };
 }
+
+test('label searches report zero matches after redraw and recover on later hits', () => {
+  for (const structured of [false, true]) {
+    const { run, selection, elements, labels } = fixture({ render: true });
+    labels.row.push('unique');
+    const command = (value, extra = {}) => structured
+      ? request('labels', { string: value, ...extra })
+      : `search labels ${extra.rowAxis ? '--row ' : ''}${value}`;
+    const display = () => elements.get('search_display_text').innerText;
+    const toolbar = () => ['search_on', 'search_text', 'search_target'].map(id => elements.get(id).value);
+    const before = toolbar();
+    assert.equal(run(command('absent')).result, 0);
+    assert.deepEqual(selection(), [[], []]);
+    assert.match(display(), /no matches/i);
+    assert.match(display(), /Rows - 0 Columns - 0/);
+    assert.equal(run(command('match')).result, 3);
+    assert.deepEqual(selection(), [[1, 3], [2]]);
+    assert.equal(display(), 'Selected: Rows - 2 Columns - 1');
+    assert.equal(run(command('absent', { rowAxis: true })).result, 0);
+    assert.deepEqual(selection(), [[], [2]]);
+    assert.match(display(), /no matches/i);
+    assert.match(display(), /Rows - 0 Columns - 1/);
+    assert.equal(run(command('match')).result, 3);
+    assert.equal(display(), 'Selected: Rows - 2 Columns - 1');
+    assert.equal(run(command('unique')).result, 1);
+    assert.deepEqual(selection(), [[4], []]);
+    assert.equal(display(), 'Selected: Rows - 1 Columns - 0');
+    assert.deepEqual(toolbar(), before);
+  }
+});
 
 test('label search selects only the requested axes for each input form', () => {
   const { run, selection, redraws } = fixture();
@@ -56,7 +93,7 @@ test('label search selects only the requested axes for each input form', () => {
   ];
   for (const [input, expected] of examples) {
     assert.equal(run('search clear').result, undefined);
-    assert.equal(run(input).result, undefined);
+    assert.equal(run(input).result, expected[0].length + expected[1].length);
     assert.deepEqual(selection(), expected, JSON.stringify(input));
   }
   assert.equal(redraws(), 2 * examples.length);
@@ -206,6 +243,8 @@ test('search help and metadata describe only real flags, results, and effects', 
   assert.equal(getSelected.sideEffects.readOnly, true);
   assert.equal(routes.find(route => route.subCommand === 'select').result, null);
   const labelsRoute = routes.find(route => route.subCommand === 'labels');
+  assert.equal(labelsRoute.result.type, 'integer');
+  assert.equal(labelsRoute.result.minimum, 0);
   assert.equal(labelsRoute.sideEffects.changesViewerState, true);
   assert.ok(labelsRoute.errors.includes('INVALID_SEARCH'));
   for (const input of [
