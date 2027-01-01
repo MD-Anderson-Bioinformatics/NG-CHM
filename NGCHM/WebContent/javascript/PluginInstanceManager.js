@@ -213,10 +213,14 @@
         onChange?.();
       },
       missingPlugins() {
-        return Object.values(instances).filter(instance => {
+        return [...participants.values()].filter(entry => isCurrent(entry) && !entry.reply)
+          .map(entry => entry.instance);
+      },
+      hasUncollectedPlugins() {
+        return Object.values(instances).some(instance => {
           const paneId = paneIdFor(instance);
           const entry = participants.get(instance.nonce);
-          return paneId && (!entry?.reply || !isCurrent(entry));
+          return !!paneId && (!entry?.reply || !isCurrent(entry));
         });
       },
       apply() {

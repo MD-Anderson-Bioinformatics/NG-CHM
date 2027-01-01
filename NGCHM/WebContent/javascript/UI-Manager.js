@@ -103,10 +103,12 @@
       UHM.closeOwnedMessageBox(abortSave);
       if (result === true) {
         let newerState = false;
+        const uncollected = pluginCollection?.hasUncollectedPlugins();
         for (const [map, version] of versions) {
           if (map.getVersion() !== version) newerState = true;
-          else if (!pluginWarning) map.setUnAppliedChanges(false);
+          else if (!pluginWarning && !(map === heatMap && uncollected)) map.setUnAppliedChanges(false);
         }
+        if (uncollected) { heatMap.setUnAppliedChanges(true); newerState = true; }
         const warning = pluginWarning ? missingPluginData : newerState
           ? "Some changes were not confirmed in this export and remain unsaved." : "";
         showViewerSaveNotification(warning);
@@ -431,7 +433,8 @@
         matches = heatMap.getVersion() === version &&
           current.mapConfig === submitted.mapConfig && current.mapData === submitted.mapData;
       }
-      if (matches && !usedLastGood) heatMap.setUnAppliedChanges(false);
+      const uncollected = sameMap && collection.hasUncollectedPlugins();
+      if (matches && !usedLastGood && !uncollected) heatMap.setUnAppliedChanges(false);
       else if (!heatMap.getUnAppliedChanges()) heatMap.setUnAppliedChanges(true);
       if (!sameMap || signal.aborted) return;
       UHM.closeOwnedMessageBox(abortSave);
@@ -443,7 +446,7 @@
         saveHeatMapChanges("The server did not confirm the original save. You can retry or save a copy.");
       } else if (usedLastGood) {
         UHM.systemMessage("Original NG-CHM saved", "Unconfirmed plugins were saved with their last good state where available.");
-      } else if (!matches) {
+      } else if (!matches || uncollected) {
         UHM.systemMessage("Original NG-CHM saved", "Newer changes remain unsaved.");
       }
     } finally {

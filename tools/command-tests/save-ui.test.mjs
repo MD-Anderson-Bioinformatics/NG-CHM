@@ -614,6 +614,51 @@ test('repeat original save waits for its own plugin reply and keeps a later upda
   assert.equal(map.getUnAppliedChanges(), true);
 });
 
+test('one original-save confirmation is enough when a pane is added at the timeout prompt', async () => {
+  const app = viewer();
+  const map = await app.open();
+  const first = app.addPlugin('First plot');
+  first.reply({ zoom: 1 });
+  const done = startOriginalSave(app);
+  app.expirePluginCollection();
+  await new Promise(resolve => setImmediate(resolve));
+  app.addPlugin('New plot');
+  app.buttons.get('confirmOriginalSave')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.requests.length, 1, 'one confirmation submits instead of refreshing a phantom waiter');
+  const config = await acknowledgeOriginal(app, done);
+  assert.deepEqual(config[first.paneId].dataFromPlugin, { zoom: 1 });
+  assert.equal(map.getUnAppliedChanges(), true);
+});
+
+test('a plugin added during the original timeout decision is not awaited and stays dirty until a fresh save', async () => {
+  const app = viewer();
+  const map = await app.open();
+  const first = app.addPlugin('First plot');
+  const done = startOriginalSave(app);
+  const id = app.pluginRequests.at(-1).requestId;
+  app.expirePluginCollection();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(app.message, /First plot/);
+  const added = app.addPlugin('New plot');
+  assert.equal(app.pluginRequests.length, 1, 'new pane was not sent a request');
+  first.reply({ zoom: 4 }, id);
+  assert.match(app.message, /all plugins/i, 'only original participants are waitable');
+  app.buttons.get('confirmOriginalSave')();
+  const config = await acknowledgeOriginal(app, done);
+  assert.deepEqual(config[first.paneId].dataFromPlugin, { zoom: 4 });
+  assert.equal(map.getUnAppliedChanges(), true, 'uncollected connected plugin remains dirty');
+
+  const fresh = startOriginalSave(app);
+  const freshId = app.pluginRequests.at(-1).requestId;
+  assert.equal(app.pluginRequests.length, 3);
+  first.reply({ zoom: 5 }, freshId);
+  added.reply({ zoom: 6 }, freshId);
+  const freshConfig = await acknowledgeOriginal(app, fresh);
+  assert.deepEqual(freshConfig[added.paneId].dataFromPlugin, { zoom: 6 });
+  assert.equal(map.getUnAppliedChanges(), false);
+});
+
 for (const decision of ['late', 'last good', 'abort', 'replaced', 'new loader']) {
   test(`original plugin timeout waits for a decision (${decision})`, async () => {
     const app = viewer();
@@ -691,6 +736,24 @@ async function finishServerExport(app, done) {
     await reader.close();
   }
 }
+
+test('export fallback ignores a new pane but leaves its uncollected state dirty', async () => {
+  const app = viewer();
+  const map = await app.open();
+  const first = app.addPlugin('First plot');
+  first.reply({ zoom: 1 });
+  app.saveDialog();
+  const done = app.buttons.get('saveToNgchm')();
+  app.expirePluginCollection();
+  await new Promise(resolve => setImmediate(resolve));
+  const added = app.addPlugin('New plot');
+  assert.equal(app.pluginRequests.length, 1);
+  app.buttons.get('saveWithLastKnownPluginData')();
+  const config = await finishServerExport(app, done);
+  assert.deepEqual(config.panel_configuration[first.paneId].dataFromPlugin, { zoom: 1 });
+  assert.equal(config.panel_configuration[added.paneId], undefined);
+  assert.equal(map.getUnAppliedChanges(), true);
+});
 
 test('repeat export waits for this save and writes the matching plugin reply to the archive', async () => {
   const app = viewer();
