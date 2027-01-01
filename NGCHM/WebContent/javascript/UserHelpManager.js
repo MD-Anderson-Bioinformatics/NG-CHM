@@ -485,7 +485,7 @@
     tileStatusByMap = new WeakMap();
     initialTileChecks = new WeakMap();
     tileViews.clear();
-    document.querySelectorAll(".ngchm-tile-notice, .ngchm-tile-view-warning").forEach(element => element.remove());
+    document.querySelectorAll(".ngchm-tile-notice-stack, .ngchm-tile-notice, .ngchm-tile-view-warning").forEach(element => element.remove());
   };
 
   // Thumbnails are prefetched before the restored flick layer is known.
@@ -556,9 +556,19 @@
       title.textContent = `${heatMap.mapName}: ${counts.join(", ")}`;
       details.textContent = "Some views may show lower resolution or incomplete data. " + examples.join(", ") +
         (problems.size > examples.length ? ` (and ${problems.size - examples.length} more)` : "");
-      if (!notice.isConnected) document.body.appendChild(notice);
+      if (!notice.isConnected) {
+        let stack = document.querySelector(".ngchm-tile-notice-stack");
+        if (!stack) {
+          stack = document.createElement("div");
+          stack.className = "ngchm-tile-notice-stack";
+          document.body.appendChild(stack);
+        }
+        stack.appendChild(notice);
+      }
     } else {
+      const stack = notice.parentElement;
       notice.remove();
+      if (stack?.classList.contains("ngchm-tile-notice-stack") && !stack.children.length) stack.remove();
     }
     for (const [canvas, view] of tileViews) {
       if (!canvas.isConnected) tileViews.delete(canvas);

@@ -143,6 +143,68 @@ try {
   await open('rv');
   await waitForDisplay();
   assert.equal(await notice.count(), 0, 'An unrequested tile must not delay or warn on first display');
+  // Synthetic maps exercise simultaneous independent failures without requiring
+  // a multi-map viewer fixture or triggering any tile network requests.
+  await page.evaluate(() => {
+    window.noticeMaps = [{ mapName: 'Synthetic Alpha' }, { mapName: 'Synthetic Beta' }];
+    window.noticeJobs = [
+      { tileCacheName: 'dl1.d.1.1', tileName: 'd.1.1', layer: 'dl1', level: 'd' },
+      { tileCacheName: 'dl2.d.2.3', tileName: 'd.2.3', layer: 'dl2', level: 'd' },
+    ];
+    NgChm.UHM.reportTileProblem(noticeMaps[0], noticeJobs[0], 'missing');
+    NgChm.UHM.reportTileProblem(noticeMaps[1], noticeJobs[1], 'missing');
+  });
+  assert.equal(await notice.count(), 2);
+  const alpha = notice.filter({ hasText: 'Synthetic Alpha' });
+  const beta = notice.filter({ hasText: 'Synthetic Beta' });
+  async function assertVisibleAndSeparate() {
+    assert.equal(await alpha.isVisible(), true);
+    assert.equal(await beta.isVisible(), true);
+    const a = await alpha.boundingBox(), b = await beta.boundingBox();
+    assert.ok(a && b && (a.y + a.height <= b.y || b.y + b.height <= a.y),
+      `map notices must not overlap: ${JSON.stringify({ a, b })}`);
+  }
+  await assertVisibleAndSeparate();
+  await alpha.locator('summary').click();
+  assert.match(await alpha.innerText(), /dl1\/d\.1\.1/);
+  assert.doesNotMatch(await alpha.innerText(), /dl2\/d\.2\.3/);
+  assert.equal(await beta.locator('div').isVisible(), false);
+  await beta.locator('summary').click();
+  assert.match(await beta.innerText(), /dl2\/d\.2\.3/);
+  await assertVisibleAndSeparate();
+  await page.evaluate(() => NgChm.UHM.reportTileProblem(noticeMaps[0], noticeJobs[0], 'missing'));
+  assert.match(await alpha.innerText(), /1 missing tile/);
+  await page.setViewportSize({ width: 320, height: 500 });
+  await assertVisibleAndSeparate();
+  for (const box of [await alpha.boundingBox(), await beta.boundingBox()]) {
+    assert.ok(box.x >= 0 && box.x + box.width <= 320, 'notice fits narrow viewport');
+  }
+  await page.evaluate(() => NgChm.UHM.resolveTileProblem(noticeMaps[0], noticeJobs[0]));
+  assert.equal(await notice.count(), 1, 'resolving one map preserves the other notice');
+  assert.equal(await beta.isVisible(), true);
+  await page.evaluate(() => NgChm.UHM.resetTileNotices());
+  assert.equal(await notice.count(), 0, 'reset removes all notices');
+  await page.evaluate(() => NgChm.UHM.reportTileProblem(noticeMaps[0], noticeJobs[0], 'missing'));
+  assert.equal(await notice.count(), 1, 'a single map can report again after reset');
+  assert.equal(await alpha.isVisible(), true);
+  await page.evaluate(() => {
+    for (let i = 0; i < 20; i++) {
+      NgChm.UHM.reportTileProblem({ mapName: `Extra ${i}` }, noticeJobs[0], 'missing');
+    }
+  });
+  const stackMetrics = await page.locator('.ngchm-tile-notice-stack').evaluate(element => {
+    const before = element.scrollTop;
+    element.scrollTop = element.scrollHeight;
+    return { client: element.clientHeight, scroll: element.scrollHeight, before, after: element.scrollTop,
+      top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom };
+  });
+  assert.ok(stackMetrics.scroll > stackMetrics.client && stackMetrics.after > stackMetrics.before,
+    'overflowing notices remain scrollable');
+  assert.ok(stackMetrics.top >= 0 && stackMetrics.bottom <= 500 && stackMetrics.client <= 250,
+    'notice stack remains bounded inside the narrow viewport');
+  await page.evaluate(() => NgChm.UHM.resetTileNotices());
+  assert.equal(await page.locator('.ngchm-tile-notice-stack').count(), 0);
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.evaluate(() => NgChm.MMGR.getHeatMap().setUnAppliedChanges(true));
   await save();
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();

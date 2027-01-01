@@ -800,14 +800,22 @@ span.button.tab-button {
 	padding: .35em .55em;
 }
 
-.ngchm-tile-notice {
+.ngchm-tile-notice-stack {
 	position: fixed;
 	bottom: .5em;
 	left: .5em;
+	width: max-content;
 	max-width: min(34em, 90vw);
+	max-height: 50vh;
+	overflow-y: auto;
 	z-index: 10000;
+}
+
+.ngchm-tile-notice {
 	overflow-wrap: anywhere;
 }
+
+.ngchm-tile-notice + .ngchm-tile-notice { margin-top: .25em; }
 
 .ngchm-tile-notice summary { cursor: pointer; }
 
