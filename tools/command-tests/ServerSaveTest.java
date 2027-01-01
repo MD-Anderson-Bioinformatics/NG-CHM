@@ -100,6 +100,10 @@ public class ServerSaveTest {
         + run("tile endpoint distinguishes absent tiles and legacy tile names", test::tileStatus)
         + run("legacy config-only export leaves on-disk data and nested config bytes intact", test::exportLegacy)
         + runCase("legacy-export-overlapping-save", test)
+        + runCase("export-invalid-config", test)
+        + runCase("export-invalid-data", test)
+        + runCase("export-invalid-legacy", test)
+        + runCase("export-exact-json", test)
         + run("incomplete export does not return a successful archive", test::rejectIncomplete);
       }
     } finally {
@@ -123,6 +127,10 @@ public class ServerSaveTest {
       case "omit-staging-from-zip": return run(name, () -> test.withStagedFiles(test::exportBoth));
       case "omit-staging-from-inventory": return run(name, () -> test.withStagedFiles(test::tileInventory));
       case "legacy-export-overlapping-save": return run(name, test::exportLegacyDuringSave);
+      case "export-invalid-config": return run(name, () -> test.rejectInvalidExport(true, false));
+      case "export-invalid-data": return run(name, () -> test.rejectInvalidExport(false, false));
+      case "export-invalid-legacy": return run(name, () -> test.rejectInvalidExport(true, true));
+      case "export-exact-json": return run(name, test::exportExactJson);
       default: throw new IllegalArgumentException("Unknown test: " + name);
     }
   }
@@ -533,6 +541,32 @@ public class ServerSaveTest {
       Files.writeString(map.resolve("mapConfig.json"), CONFIG);
       Files.writeString(map.resolve("mapData.json"), DATA);
     }
+  }
+
+  private void rejectInvalidExport(boolean config, boolean legacy) throws Exception {
+    String malformed = "{\"values\" [1]}";
+    String body = legacy ? "configData=" + encode(malformed)
+      : JSONValue.toJSONString(Map.of("mapConfig", config ? malformed : EDITED_CONFIG,
+                                     "mapData", config ? EDITED_DATA : malformed));
+    var response = post("ZippedMap", ID, legacy ? "application/x-www-form-urlencoded" : "application/json", body);
+    check(response.statusCode() == 400, "malformed override must return HTTP 400, got " + response.statusCode());
+    String type = response.headers().firstValue("Content-Type").orElse("");
+    check(!type.startsWith("application/zip") && !type.startsWith(COMPLETE_ZIP), "rejection is not a ZIP acknowledgement");
+    check(Arrays.equals(Files.readAllBytes(map.resolve("mapConfig.json")), bytes(CONFIG)), "original config untouched");
+    check(Arrays.equals(Files.readAllBytes(map.resolve("mapData.json")), bytes(DATA)), "original data untouched");
+  }
+
+  private void exportExactJson() throws Exception {
+    String config = " \n{\"label\":\"東京 café\",\"number\":100000000000000000001} \n";
+    String data = "{\"value\":-123456789012345678901234567890,\"label\":\"Zürich\"}\n";
+    var response = post("ZippedMap", ID, "application/json", JSONValue.toJSONString(Map.of("mapConfig", config, "mapData", data)));
+    check(response.statusCode() == 200, "valid export succeeds");
+    check(response.headers().firstValue("Content-Type").orElse("").equals(COMPLETE_ZIP), "modern content type");
+    var archive = unzip(response.body());
+    check(Arrays.equals(entry(archive, "mapConfig.json"), bytes(config)), "config bytes unchanged");
+    check(Arrays.equals(entry(archive, "mapData.json"), bytes(data)), "data bytes unchanged");
+    check(Arrays.equals(Files.readAllBytes(map.resolve("mapConfig.json")), bytes(CONFIG)), "original config untouched");
+    check(Arrays.equals(Files.readAllBytes(map.resolve("mapData.json")), bytes(DATA)), "original data untouched");
   }
 
   private void rejectIncomplete() throws Exception {

@@ -235,7 +235,7 @@ public class SaveMapProperties extends HttpServlet {
   // Validate the browser's JSON without converting any number tokens to Java
   // numbers. Record just the server-owned permission field's source span so
   // the rest of the descriptor can be written as received.
-  private static final class Descriptor {
+  static final class Descriptor {
     private static final Pattern TOKEN = Pattern.compile(
       "\"(?:[^\"\\\\\\x00-\\x1f]++|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*+\""
         + "|-?(?:0|[1-9][0-9]*+)(?:\\.[0-9]++)?(?:[eE][+-]?[0-9]++)?|true|false|null|[{}\\[\\],:]");

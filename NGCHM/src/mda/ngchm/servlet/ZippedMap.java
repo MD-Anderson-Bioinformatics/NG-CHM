@@ -136,8 +136,12 @@ public class ZippedMap extends HttpServlet {
   private static String descriptorText(Object value) {
     if (!(value instanceof String)) return null;
     String text = (String) value;
-    String trimmed = text.trim();
-    return trimmed.startsWith("{") && trimmed.endsWith("}") ? text : null;
+    try {
+      new SaveMapProperties.Descriptor(text, false);
+      return text;
+    } catch (Exception invalid) {
+      return null;
+    }
   }
 
   protected void processRequest(HttpServletRequest request, HttpServletResponse response) throws IOException {
