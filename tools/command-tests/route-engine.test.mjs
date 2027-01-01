@@ -20,6 +20,25 @@ test('unexpected exceptions are logged by identity and validation is not logged'
   assert.equal(rawErrors[1][0], failure);
 });
 
+test('large typed arrays are cloned without enumerating their indices', () => {
+  let enumerated = 0;
+  function TrackedObject(value) { return Object(value); }
+  Object.setPrototypeOf(TrackedObject, Object);
+  TrackedObject.prototype = Object.prototype;
+  TrackedObject.keys = value => {
+    if (ArrayBuffer.isView(value)) enumerated++;
+    return Object.keys(value);
+  };
+  const { NgChm: { EXEC } } = loadCommands({ Object: TrackedObject });
+  EXEC.registerRoute('large-typed', { middleware: [args => args], execute(args) { args.value[0] = 9; } });
+  const value = new Uint8Array(100000);
+  value[0] = 3;
+  const response = EXEC.execCommand({ command: 'large-typed', arguments: { value } });
+  assert.equal(response.status, 'success', JSON.stringify(response.error));
+  assert.equal(value[0], 3);
+  assert.equal(enumerated, 0);
+});
+
 test('ordinary typed arrays stay isolated from caller and canonical input', () => {
   const { NgChm: { EXEC } } = loadCommands();
   EXEC.registerRoute('typed', { middleware: [args => args], execute(args) { args.value[0] = 9; } });

@@ -20,7 +20,7 @@ function originalResponse(body = 'true', revision = savedRevision) {
 function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.tile`],
   inventory = [`${mapId}/dl1/tn/tn.1.1.tile`, ...tileNames].map(filename => ({ filename, uncompressedSize: 8 })),
   levels = { tn: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 }, d: { tile_rows: 1, tile_cols: 1, total_rows: 1, total_cols: 2, rows_per_tile: 1, cols_per_tile: 2 } },
-  readOnly = false, descriptorResponse, holdReplay = false, dropUnexpectedLoaded = false,
+  readOnly = false, descriptorResponse, holdReplay = false, dropUnexpectedLoaded = false, normalizeConfig = false,
 } = {}) {
   const elements = new Map();
   const buttons = new Map();
@@ -159,6 +159,7 @@ function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.til
   NgChm.createNS('NgChm.UTIL', { getDebugFlag: () => false, getKeyData: noop, setKeyData: noop, showLoader: noop,
     getNewNonce: () => `plugin${pluginFrames.length + 1}` });
   load('ColorMapManager.js');
+  if (normalizeConfig) load('CompatibilityManager.js');
   load('HeatMapClass.js');
   const realHeatMap = NgChm.HEAT.HeatMap.prototype;
   NgChm.createNS('NgChm.HEAT', { HeatMap: class {
@@ -166,6 +167,7 @@ function viewer({ migrateMapData = false, tileNames = [`${mapId}/dl1/d/d.1.1.til
     savedVersion = 0;
     constructor(_name, _callbacks, _tiles, onready) { this.onready = onready; }
     addJson(name, data) {
+      if (name === 'mapConfig' && normalizeConfig) NgChm.CM.CompatibilityManager(data);
       this[name] = data;
       if (name === 'mapData' && migrateMapData) data.labelTypes = ['converted from legacy label_type'];
       if (this.mapData && this.mapConfig) this.onready();
@@ -279,7 +281,6 @@ for (const timing of ['before replay', 'steady state']) {
     ['empty object', () => ({})],
     ['configuration wrong type', () => ({ data_configuration: [] })],
     ['missing information', () => ({ data_configuration: {} })],
-    ['empty name', c => { c.data_configuration.map_information.name = ' '; return c; }],
     ['missing levels', c => { delete c.data_configuration.map_information.levels; return c; }],
     ['missing thumbnail', c => { delete c.data_configuration.map_information.levels.tn; return c; }],
     ['missing level dimensions', c => { delete c.data_configuration.map_information.levels.tn.total_rows; return c; }],
@@ -304,6 +305,34 @@ for (const timing of ['before replay', 'steady state']) {
     });
   }
 }
+
+test('nameless snapshot publishes both descriptors and receives the compatibility name', async () => {
+  const app = viewer({ normalizeConfig: true, descriptorResponse(envelope) {
+    const config = JSON.parse(envelope.mapConfig);
+    delete config.data_configuration.map_information.name;
+    config.data_configuration.map_information.attributes = {};
+    config.row_configuration = { classifications: {}, organization: {}, dendrogram: {} };
+    config.col_configuration = { classifications: {}, organization: {}, dendrogram: {} };
+    return Response.json({ ...envelope, mapConfig: JSON.stringify(config) });
+  } });
+  const map = await app.open();
+  assert.deepEqual(app.workerMessages.map(m => [m.op, m.name]), [['jsonLoaded', 'mapConfig'], ['jsonLoaded', 'mapData']]);
+  assert.equal(map.getMapInformation().name, 'CHM Name');
+});
+
+test('snapshot with an empty name preserves its explicitly supplied name', async () => {
+  const app = viewer({ normalizeConfig: true, descriptorResponse(envelope) {
+    const config = JSON.parse(envelope.mapConfig);
+    config.data_configuration.map_information.name = '';
+    config.data_configuration.map_information.attributes = {};
+    config.row_configuration = { classifications: {}, organization: {}, dendrogram: {} };
+    config.col_configuration = { classifications: {}, organization: {}, dendrogram: {} };
+    return Response.json({ ...envelope, mapConfig: JSON.stringify(config) });
+  } });
+  const map = await app.open();
+  assert.equal(map.getMapInformation().name, '');
+  assert.deepEqual(app.workerMessages.map(m => [m.op, m.name]), [['jsonLoaded', 'mapConfig'], ['jsonLoaded', 'mapData']]);
+});
 
 test('API load uses both descriptors from a single encoded snapshot read', async () => {
   const app = viewer({ descriptorResponse(envelope) {

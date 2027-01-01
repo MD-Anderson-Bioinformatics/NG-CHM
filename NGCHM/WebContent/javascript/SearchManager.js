@@ -618,7 +618,7 @@
     clearSearchRequest(axis);
     for (const [name, indices] of results) SRCHSTATE.setAxisSearchResultsVec(name, indices);
     updateSearchDisplay(true);
-    return results.reduce((total, [, indices]) => total + indices.length, 0);
+    return axes.reduce((total, name) => total + SRCHSTATE.getAxisSearchResults(name).length, 0);
   };
 
   /**********************************************************************************

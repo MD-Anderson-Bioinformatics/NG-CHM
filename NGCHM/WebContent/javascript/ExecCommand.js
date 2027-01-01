@@ -318,6 +318,7 @@
           (ArrayBuffer.isView(item) && Object.prototype.toString.call(item.buffer) === "[object SharedArrayBuffer]")) {
         throw new CommandError("INVALID_ARGUMENTS", "Shared-backed command arguments are not supported.");
       }
+      if (ArrayBuffer.isView(item)) return;
       if (tag === "[object Map]") for (const [key, val] of item) { check(key); check(val); }
       else if (tag === "[object Set]") for (const val of item) check(val);
       else for (const key of Object.keys(item)) check(item[key]);

@@ -80,6 +80,24 @@ test('label searches report zero matches after redraw and recover on later hits'
   }
 });
 
+test('label search counts surviving non-gap matches only on searched axes', () => {
+  const { run, selection, elements, labels } = fixture({ render: true });
+  labels.row = ['', 'gene'];
+  labels.column = ['sample'];
+  const query = (string, extra = {}) => request('labels', { rowAxis: true, regex: true, string, ...extra });
+  assert.equal(run(query('^$')).result, 0);
+  assert.deepEqual(selection(), [[], []]);
+  assert.match(elements.get('search_display_text').innerText, /no matches/i);
+  assert.equal(run(query('.*')).result, 1);
+  assert.deepEqual(selection(), [[2], []]);
+  run('search select column 0');
+  assert.equal(run(query('^$')).result, 0);
+  assert.deepEqual(selection(), [[], [1]]);
+  assert.match(elements.get('search_display_text').innerText, /no matches/i);
+  assert.equal(run(query('.*')).result, 1);
+  assert.deepEqual(selection(), [[2], [1]]);
+});
+
 test('label search selects only the requested axes for each input form', () => {
   const { run, selection, redraws } = fixture();
   const examples = [

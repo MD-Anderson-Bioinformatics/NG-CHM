@@ -258,7 +258,7 @@
         const validEntries = value => isObject(value) && Object.keys(value).length > 0 && Object.values(value).every(isObject);
         const dimensions = ["total_rows", "total_cols", "tile_rows", "tile_cols", "rows_per_tile", "cols_per_tile"];
         const levels = isObject(info) && info.levels;
-        if (!isObject(info) || typeof info.name !== "string" || !info.name.trim() ||
+        if (!isObject(info) ||
             !validEntries(levels) || !isObject(levels.tn) ||
             !Object.values(levels).every(level => dimensions.every(key => level[key] != null)) ||
             !validEntries(info.data_layer)) {
