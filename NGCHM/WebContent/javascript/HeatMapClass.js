@@ -694,6 +694,14 @@
         show: "Y",
         missingColor: "#212121"
       };
+      const cvData = this.getAxisCovariateData(axis);
+      const numDetailElements = this.getNumAxisElements(axis, "d");
+      const labels = this.getAxisLabels(axis).labels;
+      const emptyData = { values: Array.from({ length: numDetailElements }, (_, i) => labels[i] === "" ? "!CUT!" : "NA") };
+      const numSummaryElements = this.getNumAxisElements(axis, "s");
+      if (numSummaryElements != numDetailElements) {
+        emptyData.svalues = this.computeCovariateSummary(axis, emptyData.values, dataType);
+      }
       const cfg = this.getAxisConfig(axis);
       if (cfg.classifications_order.includes(covariateName)) {
         console.warn("HeatMap.addCovariate: covariate already exists", {
@@ -705,13 +713,6 @@
         cfg.classifications_order.push(covariateName);
       }
       cfg.classifications[covariateName] = covariateDetails;
-      const cvData = this.getAxisCovariateData(axis);
-      const numDetailElements = this.getNumAxisElements(axis, "d");
-      const emptyData = { values: new Array(numDetailElements).fill("NA") };
-      const numSummaryElements = this.getNumAxisElements(axis, "s");
-      if (numSummaryElements != numDetailElements) {
-        emptyData.svalues = new Array(numSummaryElements).fill("NA");
-      }
       cvData[covariateName] = emptyData;
       return covariateDetails;
     };
@@ -773,20 +774,18 @@
         const start = ii * interval;
         const end = Math.min(start + interval, values.length);
         let discCounts = new Map(); // For discrete covariates.
-        let total = 0;
         let count = 0;
         let cuts = 0;
         for (let didx = start; didx < end; didx++) {
           const dval = values[didx];
-          if (dataType == "discrete") {
+          if (dval === "!CUT!") {
+            cuts++;
+          } else if (dataType == "discrete") {
             // Increment the number of times we've seen this value.
             discCounts.set(dval, (discCounts.get(dval) || 0) + 1);
-          } else if (dval === "!CUT!") {
-            cuts++;
           } else {
             const numeric = numericCovariateValue(dval);
             if (Number.isFinite(numeric)) {
-              total += numeric;
               count++;
             }
           }
@@ -804,9 +803,9 @@
               modeVal = val;
             }
           }
-          svalues[ii] = modeVal;
+          svalues[ii] = cuts === end - start ? "!CUT!" : modeVal;
         } else if (count > 0) {
-          svalues[ii] = Number.isFinite(total) ? total / count : covariateMeanAfterOverflow(values, start, end, count);
+          svalues[ii] = covariateMeanAfterOverflow(values, start, end, count);
         } else {
           // A whole window of cuts remains a gap. For other empty windows,
           // use the archive missing marker; NaN would serialize as null.

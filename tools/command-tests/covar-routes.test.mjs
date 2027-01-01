@@ -422,6 +422,56 @@ test('continuous summary means retain mixed-sign cancellation after a partial su
   assert.deepEqual(main.snapshot(), expected);
 });
 
+test('new covariates initialize axis gaps before selected or all edits', () => {
+  for (const axis of ['row', 'column']) for (const type of ['continuous', 'discrete']) for (const text of [false, true]) {
+    const env = summaryFixture(2, 2);
+    const { main, NgChm: { HEAT }, run, SRCHSTATE } = env;
+    const proto = HEAT.HeatMap.prototype;
+    main.map.getAxisLabels = () => ({ labels: ['L1', '', 'L3'] });
+    main.map.getAxisConfig = a => ({ classifications_order: main.order[a], classifications: main.configs[a] });
+    main.map.getNumAxisElements = (_a, level) => level === 'd' ? 3 : 2;
+    main.map.addCovariate = proto.addCovariate;
+    run(request('create', { axis, name: 'New', datatype: type }));
+    assert.deepEqual(Array.from(main.data[axis].New.values), ['NA', '!CUT!', 'NA']);
+    if (type === 'discrete') run(request('add-break', { axis, covariateName: 'New', changePt: 'A', color: '#112233' }));
+    const value = type === 'discrete' ? 'A' : 4;
+    const originalSelection = SRCHSTATE.getAxisSearchResults;
+    SRCHSTATE.getAxisSearchResults = () => [2];
+    const before = main.snapshot();
+    run(text ? `covar set --${axis} New ${value}` : request('set', { axis, covariateName: 'New', value }));
+    SRCHSTATE.getAxisSearchResults = originalSelection;
+    assert.deepEqual(main.snapshot(), before);
+    SRCHSTATE.getAxisSearchResults = () => [1];
+    run(text ? `covar set --${axis} New ${value}` : request('set', { axis, covariateName: 'New', value }));
+    SRCHSTATE.getAxisSearchResults = originalSelection;
+    assert.deepEqual(Array.from(main.data[axis].New.values), [value, '!CUT!', 'NA']);
+    assert.deepEqual(Array.from(main.data[axis].New.svalues), [value, 'NA']);
+    run(text ? `covar set --${axis} --all New ${value}` : request('set', { axis, covariateName: 'New', all: true, value }));
+    assert.deepEqual(Array.from(main.data[axis].New.values), [value, '!CUT!', value]);
+    assert.deepEqual(Array.from(main.data[axis].New.svalues), [value, value]);
+  }
+});
+
+test('new covariates preserve missing values on an axis without cuts', () => {
+  for (const axis of ['row', 'column']) {
+    const { main, NgChm: { HEAT }, run } = summaryFixture(2, 2);
+    main.map.getAxisLabels = () => ({ labels: ['L1', 'L2', 'L3'] });
+    main.map.getAxisConfig = a => ({ classifications_order: main.order[a], classifications: main.configs[a] });
+    main.map.getNumAxisElements = (_a, level) => level === 'd' ? 3 : 2;
+    main.map.addCovariate = HEAT.HeatMap.prototype.addCovariate;
+    run(request('create', { axis, name: 'No cuts', datatype: 'continuous' }));
+    assert.deepEqual(Array.from(main.data[axis]['No cuts'].values), ['NA', 'NA', 'NA']);
+    assert.deepEqual(Array.from(main.data[axis]['No cuts'].svalues), ['NA', 'NA']);
+  }
+});
+
+test('summary excludes cuts from discrete modes and retains finite cancellation', () => {
+  const { main } = summaryFixture(3, 3);
+  const summarize = (values, type) => Array.from(main.map.computeCovariateSummary('row', values, type));
+  assert.deepEqual(summarize(['A', '!CUT!', '!CUT!', '!CUT!', '!CUT!', '!CUT!'], 'discrete'), ['A', '!CUT!']);
+  assert.equal(summarize([1e16, 1, -1e16], 'continuous')[0], 1 / 3);
+});
+
 test('discrete summary windows retain the existing mode and first-seen tie break', () => {
   const { run, main, SRCHSTATE } = summaryFixture(3, 1);
   main.data.row['Group Name'] = { values: ['A', 'B', 'B', 'A', 'B', 'B', 'A', 'B'], svalues: ['A', 'A', 'A'] };

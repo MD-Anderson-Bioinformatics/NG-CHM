@@ -923,8 +923,8 @@ public class HeatmapDataGenerator {
   private static String addExtra(String label, HashMap<String, String> extraLabelInfo)
     throws Exception {
     // To accommodate tree cuts in data with blank label
-    if (label == null) {
-      label = EMPTY;
+    if (label == null || label.isEmpty()) {
+      return EMPTY;
     }
     //Add extra label information for labels that apply
     int pipeIdx = label.indexOf(PIPE);
